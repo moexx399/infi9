@@ -17,12 +17,15 @@
 ## Highlights
 
 - **Three project types.** Secrets Management (environments, folders,
-  secrets), Certificate Manager (certificates, CAs, profiles, alerts) and
-  Privileged Access Manager (accounts, folders, sessions).
+  secrets), Certificate Manager (certificates, applications, CAs, profiles,
+  alerts) and Privileged Access Manager (accounts, folders, sessions).
+- **Start PAM sessions.** `s` on a PAM account hands the terminal to the
+  official `infisical pam access` command, like k9s does with `kubectl exec`.
 - **Read-only.** infi9's API client contains no create, update or delete
   calls at all, and no call that reads certificate private keys or PAM
   credentials. The one POST it sends is Infisical's certificate search,
-  which only reads.
+  which only reads. Starting a PAM session is delegated to the Infisical
+  CLI.
 - **Values stay hidden.** Listing never asks Infisical for values
   (`viewSecretValue=false`). A value is fetched only when you reveal (`x`),
   copy (`c`), compare or export it, and it is shown masked until then.
@@ -105,7 +108,7 @@ infi9 login [NAME] | logout [NAME]
 | `:sec [ENV:]/PATH` | jump straight to a folder, e.g. `:sec prod:/backend` |
 | `:imp` | secret imports at the current path |
 | `:tag` | project tags |
-| `:cert`, `:ca`, `:profile`, `:alert` | Certificate Manager views (current or first certificate project) |
+| `:cert`, `:app`, `:ca`, `:profile`, `:alert` | Certificate Manager views (current or first certificate project) |
 | `:pam`, `:pf`, `:sessions` | PAM accounts, folders, sessions |
 | `:help`, `:q` | help, quit |
 
@@ -135,15 +138,39 @@ Certificate Manager projects:
 | `enter`, `d` | describe: subject, SANs, key and extended key usages, fingerprints, renewal |
 | `p` | describe including the certificate PEM and chain (public data only) |
 | `c` | copy the PEM + chain |
-| `a` / `o` / `l` | CAs / profiles / alerts; `enter` on a CA or profile lists its certificates |
+| `a` | applications; `enter` lists an application's certificates, `o` its profiles |
+| `C` / `o` / `l` | CAs / profiles / alerts; `enter` on a CA or profile lists its certificates |
 
 PAM projects:
 
 | Key | |
 |---|---|
 | `enter`, `d` | describe an account: launch readiness, health checks, approval/MFA/reason/device guards |
+| `s` | start a session (see below) |
 | `f` | folders; `enter` lists a folder's accounts |
-| `s` / `S` | all sessions / the selected account's sessions; `enter` describes one |
+| `S` / `h` | all sessions / the selected account's session history; `enter` describes one |
+
+### Starting a PAM session
+
+`s` opens a short form (duration, reason, optional target host and local
+port), then suspends infi9 and runs:
+
+```
+infisical pam access /<folder>/<account> --duration 1h [--reason ...] [--target ...] [--port ...] --domain <host>/api
+```
+
+The [Infisical CLI](https://infisical.com/docs/cli/overview) does the rest:
+approval requests, MFA, device checks, the local proxy or shell, and
+session recording. `Ctrl-C` ends the session and infi9 comes back.
+Requirements:
+
+- the `infisical` CLI on your `PATH` (or `auth.cliPath` in the context);
+- `infisical login` done for that instance: the CLI connects as **your
+  user**, whatever identity the infi9 context uses.
+
+Accounts that cannot launch (for example no gateway) are refused up front,
+and a reason is enforced when the account requires one. infi9 itself still
+sends no write requests; the session is created by the CLI.
 
 PAM in Infisical is a single project per organization that the server
 creates the first time anyone calls a PAM endpoint. infi9 only calls those
@@ -191,6 +218,7 @@ No credentials are written to this file.
 | ![Projects](docs/projects.png) | ![Compare](docs/compare.png) |
 | ![Describe](docs/describe.png) | ![Revealed](docs/revealed.png) |
 | ![Certificates](docs/certificates.png) | ![Certificate describe](docs/certificate-describe.png) |
+| ![Applications](docs/applications.png) | ![PAM start session](docs/pam-start.png) |
 | ![PAM accounts](docs/pam-accounts.png) | ![PAM sessions](docs/pam-sessions.png) |
 
 ## License

@@ -32,6 +32,9 @@ type Options struct {
 	ClipboardClear  time.Duration
 	// Screen overrides the terminal (tests use a simulation screen).
 	Screen tcell.Screen
+	// Exec runs an external command (the Infisical CLI) with the terminal.
+	// Nil suspends the TUI and runs it for real; tests substitute a fake.
+	Exec func(name string, args []string) error
 }
 
 // App is the infi9 TUI.
@@ -395,6 +398,14 @@ func (a *App) onKey(ev *tcell.EventKey) *tcell.EventKey {
 		return nil
 	}
 	v := a.top()
+	// Forms (start session) get every key; esc cancels them.
+	if c, ok := v.(interface{ capturesInput() bool }); ok && c.capturesInput() {
+		if ev.Key() == tcell.KeyEscape {
+			a.pop()
+			return nil
+		}
+		return ev
+	}
 	switch {
 	case ev.Key() == tcell.KeyRune && ev.Rune() == ':':
 		a.prompt.open(promptCommand)
@@ -465,6 +476,7 @@ var commands = []struct {
 	{[]string{"imp", "imports"}, "Secret imports at the current path"},
 	{[]string{"tag", "tags"}, "Project tags"},
 	{[]string{"cert", "certs", "certificates"}, "Certificates (Certificate Manager)"},
+	{[]string{"app", "apps", "applications"}, "Certificate applications"},
 	{[]string{"ca", "cas"}, "Certificate authorities"},
 	{[]string{"profile", "profiles", "prof"}, "Certificate profiles"},
 	{[]string{"alert", "alerts"}, "Certificate alerts"},
@@ -518,10 +530,12 @@ func (a *App) runCommand(line string) {
 		a.resetStack(pv)
 	case is("cert", "certs", "certificates"):
 		a.withProjectOfType(infisical.ProjectCertManager, func(p infisical.Project) { a.resetStack(a.typedChain(p, nil)...) })
+	case is("app", "apps", "applications"):
+		a.withProjectOfType(infisical.ProjectCertManager, func(p infisical.Project) { a.resetStack(a.typedChain(p, newAppsView(a, p))...) })
 	case is("ca", "cas"):
 		a.withProjectOfType(infisical.ProjectCertManager, func(p infisical.Project) { a.resetStack(a.typedChain(p, newCAsView(a, p))...) })
 	case is("profile", "profiles", "prof"):
-		a.withProjectOfType(infisical.ProjectCertManager, func(p infisical.Project) { a.resetStack(a.typedChain(p, newProfilesView(a, p))...) })
+		a.withProjectOfType(infisical.ProjectCertManager, func(p infisical.Project) { a.resetStack(a.typedChain(p, newProfilesView(a, p, "", ""))...) })
 	case is("alert", "alerts"):
 		a.withProjectOfType(infisical.ProjectCertManager, func(p infisical.Project) { a.resetStack(a.typedChain(p, newAlertsView(a, p))...) })
 	case is("pam", "acct", "accounts"):

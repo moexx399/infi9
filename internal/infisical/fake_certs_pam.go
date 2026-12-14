@@ -25,6 +25,9 @@ type FakeCertProject struct {
 	CAs          []CA
 	Profiles     []CertProfile
 	Alerts       []CertAlert
+	Applications []CertApplication
+	// ProfileApps maps profile ID -> application IDs it is attached to.
+	ProfileApps map[string][]string
 }
 
 // FakePAM holds the fake organization's PAM data.
@@ -100,7 +103,7 @@ func (f *Fake) ListCAs(_ context.Context, projectID string) ([]CA, error) {
 }
 
 // ListCertProfiles implements API.
-func (f *Fake) ListCertProfiles(_ context.Context, projectID string) ([]CertProfile, error) {
+func (f *Fake) ListCertProfiles(_ context.Context, projectID, applicationID string) ([]CertProfile, error) {
 	if err := f.call("ListCertProfiles"); err != nil {
 		return nil, err
 	}
@@ -108,7 +111,34 @@ func (f *Fake) ListCertProfiles(_ context.Context, projectID string) ([]CertProf
 	if err != nil {
 		return nil, err
 	}
-	return append([]CertProfile(nil), cp.Profiles...), nil
+	var out []CertProfile
+	for _, p := range cp.Profiles {
+		if applicationID == "" || contains(cp.ProfileApps[p.ID], applicationID) {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+// ListCertApplications implements API.
+func (f *Fake) ListCertApplications(_ context.Context, projectID string) ([]CertApplication, error) {
+	if err := f.call("ListCertApplications"); err != nil {
+		return nil, err
+	}
+	cp, err := f.certProject(projectID)
+	if err != nil {
+		return nil, err
+	}
+	return append([]CertApplication(nil), cp.Applications...), nil
+}
+
+func contains(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }
 
 // ListCertAlerts implements API.
@@ -188,20 +218,27 @@ func (f *Fake) addDemoCertsAndPAM(now time.Time) {
 	acme := CA{ID: "ca-le", Name: "letsencrypt", FriendlyName: "Let's Encrypt", CommonName: "", Type: "acme", Status: "active", KeyAlgorithm: "", CreatedAt: ago(200 * day)}
 
 	type spec struct {
-		cn, status, profile, profileID, ca, caID, key, source string
-		notBefore, notAfter                                   time.Time
-		sans                                                  string
+		cn, status, profile, profileID, ca, caID, key, source, app string
+		notBefore, notAfter                                        time.Time
+		sans                                                       string
 	}
 	specs := []spec{
-		{"api.acme.dev", "active", "public-web", "prof-web", "letsencrypt", "ca-le", "EC_prime256v1", "issued", ago(80 * day), in(10 * day), "api.acme.dev"},
-		{"www.acme.dev", "active", "public-web", "prof-web", "letsencrypt", "ca-le", "EC_prime256v1", "issued", ago(30 * day), in(60 * day), "www.acme.dev, acme.dev"},
-		{"grpc.internal.acme.dev", "active", "internal-mtls", "prof-mtls", "acme-edge-int", "ca-int", "EC_prime256v1", "issued", ago(5 * day), in(25 * day), "grpc.internal.acme.dev"},
-		{"payments-svc", "active", "internal-mtls", "prof-mtls", "acme-edge-int", "ca-int", "RSA_2048", "issued", ago(40 * day), in(325 * day), "payments-svc.default.svc"},
-		{"legacy.acme.dev", "expired", "public-web", "prof-web", "letsencrypt", "ca-le", "RSA_2048", "imported", ago(400 * day), ago(35 * day), "legacy.acme.dev"},
-		{"vpn.acme.dev", "revoked", "internal-mtls", "prof-mtls", "acme-edge-int", "ca-int", "RSA_4096", "issued", ago(100 * day), in(265 * day), "vpn.acme.dev"},
-		{"ldap.corp.acme.dev", "active", "", "", "", "", "RSA_3072", "discovered", ago(500 * day), in(200 * day), "ldap.corp.acme.dev"},
+		{"api.acme.dev", "active", "public-web", "prof-web", "letsencrypt", "ca-le", "EC_prime256v1", "issued", "app-store", ago(80 * day), in(10 * day), "api.acme.dev"},
+		{"www.acme.dev", "active", "public-web", "prof-web", "letsencrypt", "ca-le", "EC_prime256v1", "issued", "app-store", ago(30 * day), in(60 * day), "www.acme.dev, acme.dev"},
+		{"grpc.internal.acme.dev", "active", "internal-mtls", "prof-mtls", "acme-edge-int", "ca-int", "EC_prime256v1", "issued", "app-pay", ago(5 * day), in(25 * day), "grpc.internal.acme.dev"},
+		{"payments-svc", "active", "internal-mtls", "prof-mtls", "acme-edge-int", "ca-int", "RSA_2048", "issued", "app-pay", ago(40 * day), in(325 * day), "payments-svc.default.svc"},
+		{"legacy.acme.dev", "expired", "public-web", "prof-web", "letsencrypt", "ca-le", "RSA_2048", "imported", "app-store", ago(400 * day), ago(35 * day), "legacy.acme.dev"},
+		{"vpn.acme.dev", "revoked", "internal-mtls", "prof-mtls", "acme-edge-int", "ca-int", "RSA_4096", "issued", "", ago(100 * day), in(265 * day), "vpn.acme.dev"},
+		{"ldap.corp.acme.dev", "active", "", "", "", "", "RSA_3072", "discovered", "", ago(500 * day), in(200 * day), "ldap.corp.acme.dev"},
 	}
+	appNames := map[string]string{"app-store": "storefront", "app-pay": "payments-platform"}
 	cp := &FakeCertProject{PEMs: map[string]CertificatePEM{}, CAs: []CA{root, inter, acme}}
+	cp.Applications = []CertApplication{
+		{ID: "app-pay", Name: "payments-platform", Description: "Payments services and mTLS mesh", ProfileCount: 1, MemberCount: 4, CertificateCount: 2, IsMember: true, CreatedAt: ago(150 * day), UpdatedAt: ago(2 * day)},
+		{ID: "app-store", Name: "storefront", Description: "Public web properties", ProfileCount: 1, MemberCount: 7, CertificateCount: 3, IsMember: false, CreatedAt: ago(220 * day), UpdatedAt: ago(9 * day)},
+		{ID: "app-data", Name: "data-warehouse", Description: "", ProfileCount: 0, MemberCount: 2, CertificateCount: 0, IsMember: false, CreatedAt: ago(10 * day), UpdatedAt: ago(10 * day)},
+	}
+	cp.ProfileApps = map[string][]string{"prof-web": {"app-store"}, "prof-mtls": {"app-pay"}}
 	for i, s := range specs {
 		id := fmt.Sprintf("cert-%d", i+1)
 		serial := fmt.Sprintf("%02x:%02x:7f:3a:%02x", i*17, i*31+5, i*7+2)
@@ -211,6 +248,7 @@ func (f *Fake) addDemoCertsAndPAM(now time.Time) {
 			KeyUsages: []string{"digital_signature", "key_encipherment"}, ExtendedKeyUsages: []string{"server_auth"},
 			KeyAlgorithm: s.key, SignatureAlgorithm: "ECDSA-SHA256", CAID: s.caID, CAName: s.ca,
 			ProfileID: s.profileID, ProfileName: s.profile, Source: s.source, EnrollmentType: "api",
+			ApplicationID: s.app, ApplicationName: appNames[s.app],
 			FingerprintSHA256: fingerprint(s.cn), HasPrivateKey: s.source == "issued", RenewBeforeDays: 14,
 			SubjectOrg: "Acme Corp", SubjectCountry: "US", CreatedAt: s.notBefore, UpdatedAt: s.notBefore,
 		}

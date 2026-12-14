@@ -37,9 +37,14 @@ func newPamAccountsView(a *App, p infisical.Project, folderID, folderName string
 	v.acts = []action{
 		keyAct(tcell.KeyEnter, "enter", "Describe", v.describe),
 		runeAct('d', "Describe", v.describe),
+		runeAct('s', "Start session", func() {
+			if acc, ok := v.current(); ok {
+				a.startPamSession(v.project, acc)
+			}
+		}),
 		runeAct('f', "Folders", func() { a.push(newPamFoldersView(a, v.project)) }),
-		runeAct('s', "Sessions", func() { a.push(newPamSessionsView(a, v.project, "")) }),
-		runeAct('S', "This account's sessions", func() {
+		runeAct('S', "Sessions", func() { a.push(newPamSessionsView(a, v.project, "")) }),
+		runeAct('h', "Account history", func() {
 			if acc, ok := v.current(); ok {
 				a.push(newPamSessionsView(a, v.project, acc.Name))
 			}
@@ -125,7 +130,10 @@ func (v *pamAccountsView) describe() {
 		return
 	}
 	iv := newInfoView(v.a, "describe", fmt.Sprintf("%sDescribe%s(%s)", tag(colTitle), tag(colTitleScope), tview.Escape(acc.Name)))
-	iv.acts = []action{runeAct('s', "Sessions", func() { v.a.push(newPamSessionsView(v.a, v.project, acc.Name)) })}
+	iv.acts = []action{
+		runeAct('s', "Start session", func() { v.a.startPamSession(v.project, acc) }),
+		runeAct('h', "Account history", func() { v.a.push(newPamSessionsView(v.a, v.project, acc.Name)) }),
+	}
 	iv.render = func() string {
 		f := newFields()
 		f.add("Name", acc.Name)

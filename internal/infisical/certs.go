@@ -47,6 +47,7 @@ type Certificate struct {
 	CAName             string    `json:"caName"`
 	ProfileID          string    `json:"profileId"`
 	ProfileName        string    `json:"profileName"`
+	ApplicationID      string    `json:"applicationId"`
 	ApplicationName    string    `json:"applicationName"`
 	Source             string    `json:"source"`
 	EnrollmentType     string    `json:"enrollmentType"`
@@ -116,6 +117,19 @@ type CertProfile struct {
 	CertificateAuthority *CertProfileCA      `json:"certificateAuthority"`
 	Metrics              *CertProfileMetrics `json:"metrics"`
 	CreatedAt            time.Time           `json:"createdAt"`
+}
+
+// CertApplication groups certificates and profiles for one team or service.
+type CertApplication struct {
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	Description      string    `json:"description"`
+	ProfileCount     int       `json:"profileCount"`
+	MemberCount      int       `json:"memberCount"`
+	CertificateCount int       `json:"certificateCount"`
+	IsMember         bool      `json:"isMember"`
+	CreatedAt        time.Time `json:"createdAt"`
+	UpdatedAt        time.Time `json:"updatedAt"`
 }
 
 // CertProfileCA is the issuing CA embedded in a profile.
@@ -262,14 +276,17 @@ func (c *Client) ListCAs(ctx context.Context, projectID string) ([]CA, error) {
 	return r.CAs, err
 }
 
-// ListCertProfiles implements API.
-func (c *Client) ListCertProfiles(ctx context.Context, projectID string) ([]CertProfile, error) {
+// ListCertProfiles implements API. applicationID may be empty for all.
+func (c *Client) ListCertProfiles(ctx context.Context, projectID, applicationID string) ([]CertProfile, error) {
 	var all []CertProfile
 	for len(all) < maxCertificates {
 		var r struct {
 			Profiles []CertProfile `json:"certificateProfiles"`
 		}
 		q := url.Values{"projectId": {projectID}, "offset": {strconv.Itoa(len(all))}, "limit": {"100"}}
+		if applicationID != "" {
+			q.Set("applicationId", applicationID)
+		}
 		if err := c.get(ctx, "/api/v1/cert-manager/certificate-profiles", q, &r); err != nil {
 			return nil, err
 		}
@@ -295,6 +312,27 @@ func (c *Client) ListCertAlerts(ctx context.Context, projectID string) ([]CertAl
 		}
 		all = append(all, r.Alerts...)
 		if len(r.Alerts) == 0 || len(all) >= r.Total {
+			break
+		}
+	}
+	return all, nil
+}
+
+// ListCertApplications implements API. isMember is not sent, so every
+// application the caller can see is returned, not just its own.
+func (c *Client) ListCertApplications(ctx context.Context, projectID string) ([]CertApplication, error) {
+	var all []CertApplication
+	for len(all) < maxCertificates {
+		var r struct {
+			Applications []CertApplication `json:"applications"`
+			Total        int               `json:"total"`
+		}
+		q := url.Values{"projectId": {projectID}, "offset": {strconv.Itoa(len(all))}, "limit": {"100"}, "orderBy": {"name"}, "orderDirection": {"asc"}}
+		if err := c.get(ctx, "/api/v1/cert-manager/applications", q, &r); err != nil {
+			return nil, err
+		}
+		all = append(all, r.Applications...)
+		if len(r.Applications) == 0 || len(all) >= r.Total {
 			break
 		}
 	}

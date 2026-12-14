@@ -99,6 +99,11 @@ func TestCertManagerCallsPassProjectID(t *testing.T) {
 			writeJSON(w, 200, map[string]any{"certificateProfiles": []map[string]any{{"id": "pr", "slug": "web", "certificateAuthority": map[string]any{"name": "ca"}, "metrics": map[string]any{"activeCertificates": 2}}}})
 		case "/api/v1/cert-manager/alerts":
 			writeJSON(w, 200, map[string]any{"alerts": []map[string]any{{"id": "a", "name": "exp", "channels": []map[string]any{{"channelType": "slack"}}}}, "total": 1})
+		case "/api/v1/cert-manager/applications":
+			if r.URL.Query().Has("isMember") {
+				t.Error("isMember sent: it would hide applications the caller is not a member of")
+			}
+			writeJSON(w, 200, map[string]any{"applications": []map[string]any{{"id": "app", "name": "payments", "certificateCount": 3, "isMember": true}}, "total": 1})
 		case "/api/v1/projects/p9/cas":
 			writeJSON(w, 200, map[string]any{"cas": []map[string]any{{"id": "ca", "name": "root", "type": "root", "notAfter": "2030-01-01T00:00:00Z"}}})
 		default:
@@ -114,7 +119,7 @@ func TestCertManagerCallsPassProjectID(t *testing.T) {
 	if err != nil || pem.CertificateChain != "chain" {
 		t.Fatalf("pem = %+v, %v", pem, err)
 	}
-	profiles, err := c.ListCertProfiles(ctx, "p9")
+	profiles, err := c.ListCertProfiles(ctx, "p9", "")
 	if err != nil || len(profiles) != 1 || profiles[0].Metrics.Active != 2 || profiles[0].CertificateAuthority.Name != "ca" {
 		t.Fatalf("profiles = %+v, %v", profiles, err)
 	}
@@ -122,11 +127,15 @@ func TestCertManagerCallsPassProjectID(t *testing.T) {
 	if err != nil || len(alerts) != 1 || alerts[0].Channels[0].ChannelType != "slack" {
 		t.Fatalf("alerts = %+v, %v", alerts, err)
 	}
+	apps, err := c.ListCertApplications(ctx, "p9")
+	if err != nil || len(apps) != 1 || apps[0].CertificateCount != 3 || !apps[0].IsMember {
+		t.Fatalf("apps = %+v, %v", apps, err)
+	}
 	cas, err := c.ListCAs(ctx, "p9")
 	if err != nil || len(cas) != 1 || cas[0].NotAfter.Year() != 2030 {
 		t.Fatalf("cas = %+v, %v", cas, err)
 	}
-	for _, p := range []string{"/api/v1/cert-manager/certificates/c1", "/api/v1/cert-manager/certificates/c1/certificate", "/api/v1/cert-manager/certificate-profiles", "/api/v1/cert-manager/alerts"} {
+	for _, p := range []string{"/api/v1/cert-manager/certificates/c1", "/api/v1/cert-manager/certificates/c1/certificate", "/api/v1/cert-manager/certificate-profiles", "/api/v1/cert-manager/alerts", "/api/v1/cert-manager/applications"} {
 		if seen[p] != "p9" {
 			t.Errorf("%s: projectId = %q, want p9 (the server otherwise picks the org's default project)", p, seen[p])
 		}

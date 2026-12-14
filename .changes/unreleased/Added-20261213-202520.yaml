@@ -1,0 +1,3 @@
+kind: Added
+body: 'Start PAM sessions with s: a short form (duration, reason, target host, local port), then infi9 suspends and runs infisical pam access, which handles approvals, MFA and the proxy. Requires the Infisical CLI and infisical login.'
+time: 2026-12-13T20:25:20.920562012-06:00

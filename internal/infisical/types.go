@@ -33,7 +33,8 @@ type API interface {
 	GetCertificate(ctx context.Context, projectID, id string) (Certificate, error)
 	GetCertificatePEM(ctx context.Context, projectID, id string) (CertificatePEM, error)
 	ListCAs(ctx context.Context, projectID string) ([]CA, error)
-	ListCertProfiles(ctx context.Context, projectID string) ([]CertProfile, error)
+	ListCertProfiles(ctx context.Context, projectID, applicationID string) ([]CertProfile, error)
+	ListCertApplications(ctx context.Context, projectID string) ([]CertApplication, error)
 	ListCertAlerts(ctx context.Context, projectID string) ([]CertAlert, error)
 
 	// Privileged Access Manager. The server scopes these to the org's PAM

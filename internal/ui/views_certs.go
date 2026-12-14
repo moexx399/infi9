@@ -71,30 +71,42 @@ func dash(s string) string {
 
 // ---- certificates ----
 
+// certFilter narrows the certificate list to one CA, profile or application.
+type certFilter struct {
+	caID, profID, appID string
+	label               string // e.g. "ca:acme-root", shown in the title
+}
+
+func (f certFilter) match(c infisical.Certificate) bool {
+	return (f.caID == "" || c.CAID == f.caID) && (f.profID == "" || c.ProfileID == f.profID) && (f.appID == "" || c.ApplicationID == f.appID)
+}
+
 type certsView struct {
 	*tableView
 	project infisical.Project
-	caID    string // optional filter
-	profID  string // optional filter
+	filter  certFilter
 	certs   map[string]infisical.Certificate
 }
 
-func newCertsView(a *App, p infisical.Project, caID, profID, scope string) *certsView {
-	v := &certsView{tableView: newTableView(a, "certificates", "Certificates"), project: p, caID: caID, profID: profID}
-	if scope == "" {
-		scope = p.Name
+func newCertsView(a *App, p infisical.Project, f certFilter) *certsView {
+	v := &certsView{tableView: newTableView(a, "certificates", "Certificates"), project: p, filter: f}
+	scope := p.Name
+	if f.label != "" {
+		scope += " " + f.label
+		v.name = f.label
 	}
 	v.t.setScope(scope)
 	v.t.setColumns(column{name: "COMMON NAME", max: 40}, column{name: "STATUS"}, column{name: "EXPIRES", right: true},
-		column{name: "NOT AFTER"}, column{name: "CA"}, column{name: "PROFILE"}, column{name: "KEY"},
+		column{name: "NOT AFTER"}, column{name: "APPLICATION"}, column{name: "CA"}, column{name: "PROFILE"}, column{name: "KEY"},
 		column{name: "SOURCE"}, column{name: "SANS", expand: 1, max: 40})
 	v.acts = []action{
 		keyAct(tcell.KeyEnter, "enter", "Describe", v.describe),
 		runeAct('d', "Describe", v.describe),
 		runeAct('p', "Show PEM", func() { v.describeWith(true) }),
 		runeAct('c', "Copy PEM", v.copyPEM),
-		runeAct('a', "CAs", func() { a.push(newCAsView(a, v.project)) }),
-		runeAct('o', "Profiles", func() { a.push(newProfilesView(a, v.project)) }),
+		runeAct('a', "Applications", func() { a.push(newAppsView(a, v.project)) }),
+		runeAct('C', "CAs", func() { a.push(newCAsView(a, v.project)) }),
+		runeAct('o', "Profiles", func() { a.push(newProfilesView(a, v.project, "", "")) }),
 		runeAct('l', "Alerts", func() { a.push(newAlertsView(a, v.project)) }),
 	}
 	v.onShow = func() {
@@ -116,7 +128,7 @@ func (v *certsView) apply(certs []infisical.Certificate) {
 	v.certs = map[string]infisical.Certificate{}
 	rows := make([]row, 0, len(certs))
 	for _, c := range certs {
-		if (v.caID != "" && c.CAID != v.caID) || (v.profID != "" && c.ProfileID != v.profID) {
+		if !v.filter.match(c) {
 			continue
 		}
 		v.certs[c.ID] = c
@@ -129,7 +141,7 @@ func (v *certsView) apply(certs []infisical.Certificate) {
 			notAfter = c.NotAfter.Local().Format("2006-01-02")
 		}
 		rows = append(rows, row{key: c.ID, color: certColor(c), cells: []string{
-			dash(name), dash(c.Status), until(c.NotAfter), notAfter, dash(c.CAName), dash(c.ProfileName),
+			dash(name), dash(c.Status), until(c.NotAfter), notAfter, dash(c.ApplicationName), dash(c.CAName), dash(c.ProfileName),
 			dash(c.KeyAlgorithm), dash(c.Source), oneLine(c.AltNames, 0),
 		}})
 	}
@@ -339,7 +351,7 @@ func newCAsView(a *App, p infisical.Project) *tableView {
 	v.acts = []action{keyAct(tcell.KeyEnter, "enter", "Certificates", func() {
 		if r, ok := v.t.selected(); ok {
 			ca := cas[r.key]
-			a.push(newCertsView(a, p, ca.ID, "", p.Name+" ca:"+ca.Name))
+			a.push(newCertsView(a, p, certFilter{caID: ca.ID, label: "ca:" + ca.Name}))
 		}
 	})}
 	v.fetch = func(ctx context.Context, api infisical.API) (func(), error) {
@@ -381,9 +393,15 @@ func newCAsView(a *App, p infisical.Project) *tableView {
 
 // ---- profiles ----
 
-func newProfilesView(a *App, p infisical.Project) *tableView {
+// newProfilesView lists profiles, optionally only those attached to an
+// application (appID, with appName for the title).
+func newProfilesView(a *App, p infisical.Project, appID, appName string) *tableView {
 	v := newTableView(a, "profiles", "Profiles")
-	v.t.setScope(p.Name)
+	scope := p.Name
+	if appName != "" {
+		scope += " app:" + appName
+	}
+	v.t.setScope(scope)
 	v.t.setColumns(column{name: "SLUG"}, column{name: "ENROLLMENT"}, column{name: "CA"}, column{name: "ACTIVE", right: true},
 		column{name: "EXPIRING", right: true}, column{name: "EXPIRED", right: true}, column{name: "REVOKED", right: true},
 		column{name: "DESCRIPTION", expand: 1, max: 50}, column{name: "AGE", right: true})
@@ -391,11 +409,11 @@ func newProfilesView(a *App, p infisical.Project) *tableView {
 	v.acts = []action{keyAct(tcell.KeyEnter, "enter", "Certificates", func() {
 		if r, ok := v.t.selected(); ok {
 			pr := profiles[r.key]
-			a.push(newCertsView(a, p, "", pr.ID, p.Name+" profile:"+pr.Slug))
+			a.push(newCertsView(a, p, certFilter{profID: pr.ID, label: "profile:" + pr.Slug}))
 		}
 	})}
 	v.fetch = func(ctx context.Context, api infisical.API) (func(), error) {
-		list, err := api.ListCertProfiles(ctx, p.ID)
+		list, err := api.ListCertProfiles(ctx, p.ID, appID)
 		if err != nil {
 			return nil, err
 		}
@@ -473,4 +491,61 @@ func yesNo(b bool) string {
 		return "yes"
 	}
 	return "no"
+}
+
+// ---- applications ----
+
+func newAppsView(a *App, p infisical.Project) *tableView {
+	v := newTableView(a, "applications", "Applications")
+	v.t.setScope(p.Name)
+	v.t.setColumns(column{name: "NAME"}, column{name: "CERTS", right: true}, column{name: "PROFILES", right: true},
+		column{name: "MEMBERS", right: true}, column{name: "YOU"}, column{name: "DESCRIPTION", expand: 1, max: 60},
+		column{name: "AGE", right: true})
+	apps := map[string]infisical.CertApplication{}
+	current := func() (infisical.CertApplication, bool) {
+		r, ok := v.t.selected()
+		if !ok {
+			return infisical.CertApplication{}, false
+		}
+		app, ok := apps[r.key]
+		return app, ok
+	}
+	v.acts = []action{
+		keyAct(tcell.KeyEnter, "enter", "Certificates", func() {
+			if app, ok := current(); ok {
+				a.push(newCertsView(a, p, certFilter{appID: app.ID, label: "app:" + app.Name}))
+			}
+		}),
+		runeAct('o', "Profiles", func() {
+			if app, ok := current(); ok {
+				a.push(newProfilesView(a, p, app.ID, app.Name))
+			}
+		}),
+	}
+	v.fetch = func(ctx context.Context, api infisical.API) (func(), error) {
+		list, err := api.ListCertApplications(ctx, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		return func() {
+			sort.Slice(list, func(i, j int) bool { return strings.ToLower(list[i].Name) < strings.ToLower(list[j].Name) })
+			rows := make([]row, 0, len(list))
+			for _, app := range list {
+				apps[app.ID] = app
+				you := "-"
+				var color tcell.Color
+				if app.IsMember {
+					you = "member"
+				} else {
+					color = colDim
+				}
+				rows = append(rows, row{key: app.ID, color: color, cells: []string{
+					app.Name, strconv.Itoa(app.CertificateCount), strconv.Itoa(app.ProfileCount), strconv.Itoa(app.MemberCount),
+					you, oneLine(app.Description, 0), age(app.CreatedAt),
+				}})
+			}
+			v.t.setRows(rows)
+		}, nil
+	}
+	return v
 }

@@ -116,7 +116,7 @@ func isSecretProject(p infisical.Project) bool {
 func projectHome(a *App, p infisical.Project) view {
 	switch p.Type {
 	case infisical.ProjectCertManager:
-		return newCertsView(a, p, "", "", "")
+		return newCertsView(a, p, certFilter{})
 	case infisical.ProjectPAM:
 		return newPamAccountsView(a, p, "", "")
 	}
