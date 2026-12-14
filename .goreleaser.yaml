@@ -1,0 +1,79 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+version: 2
+
+project_name: infi9
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - main: ./cmd/infi9
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+
+archives:
+  - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - LICENSE
+      - README.md
+      - CHANGELOG.md
+
+release:
+  github:
+    owner: moexx399
+    name: infi9
+  # Publishing is not switched on yet: releases are created as drafts.
+  # Set to false (and flip skip_upload below) for the first real release.
+  draft: true
+
+checksum:
+  name_template: checksums.txt
+
+# Release notes come from changie via --release-notes (see
+# .github/workflows/release.yml). Do not set changelog.disable: it also skips
+# loading the --release-notes file, leaving the release body empty.
+
+scoops:
+  - name: infi9
+    homepage: https://github.com/moexx399/infi9
+    description: k9s-style terminal UI for Infisical (read-only)
+    license: Apache-2.0
+    directory: bucket
+    # Not publishing yet. Set to false to push the manifest to the bucket.
+    skip_upload: true
+    commit_author:
+      name: goreleaserbot
+      email: bot@goreleaser.com
+    commit_msg_template: "Update infi9 to {{ .Tag }}"
+    repository:
+      owner: moexx399
+      name: scoop-bucket
+      token: "{{ .Env.SCOOP_BUCKET_GITHUB_TOKEN }}"
+
+homebrew_casks:
+  - name: infi9
+    binaries: [infi9]
+    homepage: https://github.com/moexx399/infi9
+    description: k9s-style terminal UI for Infisical (read-only)
+    # Not publishing yet. Set to false to push the cask to the tap.
+    skip_upload: true
+    repository:
+      owner: moexx399
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    hooks:
+      post:
+        # install_steps (GoReleaser >= v2.19) renders Homebrew's
+        # postflight_steps; the older `install` renders deprecated postflight.
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/infi9"]
+          end

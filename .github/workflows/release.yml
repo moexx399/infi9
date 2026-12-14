@@ -1,0 +1,61 @@
+name: release
+
+# Not publishing yet. Until then this workflow only runs by hand and builds a
+# snapshot: archives are attached to the workflow run, nothing is uploaded to
+# GitHub Releases, the Homebrew tap or the Scoop bucket.
+#
+# To start publishing (see CONTRIBUTING.md):
+#   1. uncomment the tag trigger below,
+#   2. set release.draft and both skip_upload keys in .goreleaser.yaml to false,
+#   3. add the HOMEBREW_TAP_GITHUB_TOKEN (and optionally SCOOP_BUCKET_GITHUB_TOKEN) secrets.
+on:
+  workflow_dispatch:
+  # push:
+  #   tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  goreleaser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Snapshot build (manual run)
+        if: github.ref_type != 'tag'
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          version: "~> v2.19"
+          args: release --snapshot --clean
+      - name: Upload snapshot archives
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: infi9-snapshot
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/checksums.txt
+
+      - name: Check changie release notes exist
+        if: github.ref_type == 'tag'
+        run: test -f ".changes/${GITHUB_REF_NAME}.md" || (echo "::error::Missing .changes/${GITHUB_REF_NAME}.md; run 'changie batch' first." && exit 1)
+      - name: Release
+        if: github.ref_type == 'tag'
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          version: "~> v2.19"
+          args: release --clean --release-notes .changes/${{ github.ref_name }}.md
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Fine-grained token with contents:write on moexx399/homebrew-tap.
+          HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+          # Fine-grained token with contents:write on moexx399/scoop-bucket. Falls
+          # back to the tap token, so adding scoop-bucket to that token is enough.
+          SCOOP_BUCKET_GITHUB_TOKEN: ${{ secrets.SCOOP_BUCKET_GITHUB_TOKEN || secrets.HOMEBREW_TAP_GITHUB_TOKEN }}

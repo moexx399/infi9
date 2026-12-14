@@ -1,0 +1,410 @@
+// Command infi9 is a k9s-style terminal UI for Infisical.
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/moexx399/infi9/internal/config"
+	"github.com/moexx399/infi9/internal/creds"
+	"github.com/moexx399/infi9/internal/infisical"
+	"github.com/moexx399/infi9/internal/ui"
+	"golang.org/x/term"
+)
+
+var version = "dev"
+
+const usage = `infi9: a k9s-style terminal UI for Infisical (read-only)
+
+Usage:
+  infi9 [flags]                 open the TUI
+  infi9 ctx list                list contexts
+  infi9 ctx add NAME [flags]    add or update a context
+  infi9 ctx use NAME            set the current context
+  infi9 ctx rm NAME             remove a context and its stored credential
+  infi9 login [NAME]            store a context's client secret or token in the OS keyring
+  infi9 logout [NAME]           remove it from the keyring
+  infi9 version
+
+TUI flags:
+  --context NAME    context to open (default: current context)
+  --project REF     project ID, slug or name to open
+  --env SLUG        environment to open
+  --path PATH       secret path to open (default /)
+  --refresh DUR     auto-refresh interval, e.g. 30s (default: config, off)
+  --demo            explore sample data without an Infisical server
+  --debug-log FILE  log API requests (method, path, status, timing; never values)
+
+Credentials come from the environment first (INFISICAL_UNIVERSAL_AUTH_CLIENT_ID,
+INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET, INFISICAL_TOKEN), then the OS keyring.
+With no config file, those variables plus INFISICAL_DOMAIN form an implicit
+context named "env".
+
+Config: %s
+`
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "infi9:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "ctx", "context", "contexts":
+			return runCtx(args[1:])
+		case "login":
+			return runLogin(args[1:])
+		case "logout":
+			return runLogout(args[1:])
+		case "version", "--version", "-v":
+			fmt.Println("infi9", version)
+			return nil
+		case "help", "-h", "--help":
+			fmt.Printf(usage, config.DefaultPath())
+			return nil
+		}
+	}
+	return runTUI(args)
+}
+
+func runTUI(args []string) error {
+	fs := flag.NewFlagSet("infi9", flag.ContinueOnError)
+	fs.Usage = func() { fmt.Fprintf(os.Stderr, usage, config.DefaultPath()) }
+	ctxName := fs.String("context", "", "")
+	project := fs.String("project", "", "")
+	env := fs.String("env", "", "")
+	path := fs.String("path", "", "")
+	refresh := fs.Duration("refresh", -1, "")
+	demo := fs.Bool("demo", false, "")
+	debugLog := fs.String("debug-log", "", "")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q (see infi9 --help)", fs.Arg(0))
+	}
+
+	cfg, err := config.Load(config.DefaultPath())
+	if err != nil {
+		return err
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if *debugLog != "" {
+		f, err := os.OpenFile(*debugLog, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		logger = slog.New(slog.NewTextHandler(f, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	}
+
+	opts := ui.Options{
+		Version:         version,
+		Project:         *project,
+		Env:             *env,
+		Path:            *path,
+		RefreshInterval: cfg.RefreshInterval.Duration,
+		ClipboardClear:  cfg.ClipboardClearAfter.Duration,
+	}
+	if *refresh >= 0 {
+		opts.RefreshInterval = *refresh
+	}
+
+	if *demo {
+		fake := infisical.NewDemo()
+		opts.Contexts = []config.Context{{Name: "demo", Host: fake.Host(), Auth: config.Auth{Method: "demo"}}}
+		opts.Current = "demo"
+		opts.Connect = func(context.Context, config.Context) (infisical.API, error) { return fake, nil }
+	} else {
+		opts.Config = cfg
+		opts.Contexts = cfg.Contexts
+		if envCtx, ok := config.FromEnv(); ok {
+			if _, clash := cfg.Get(envCtx.Name); !clash {
+				opts.Contexts = append(opts.Contexts, envCtx)
+			}
+		}
+		if len(opts.Contexts) == 0 {
+			return fmt.Errorf("no contexts configured.\n\nAdd one, for example:\n  infi9 ctx add prod --host https://infisical.example.com --auth universal-auth --client-id <id>\n  infi9 login prod\n\nor set INFISICAL_UNIVERSAL_AUTH_CLIENT_ID/SECRET (or INFISICAL_TOKEN), or try: infi9 --demo")
+		}
+		opts.Current = *ctxName
+		if opts.Current == "" {
+			if cur, ok := cfg.Current(); ok {
+				opts.Current = cur.Name
+			} else if len(opts.Contexts) == 1 {
+				opts.Current = opts.Contexts[0].Name
+			}
+		}
+		if *ctxName != "" {
+			found := false
+			for _, c := range opts.Contexts {
+				found = found || c.Name == *ctxName
+			}
+			if !found {
+				return fmt.Errorf("unknown context %q", *ctxName)
+			}
+		}
+		opts.Connect = func(ctx context.Context, c config.Context) (infisical.API, error) {
+			cl, err := connect(ctx, c, logger)
+			if err != nil {
+				return nil, err // not a typed nil *Client
+			}
+			return cl, nil
+		}
+	}
+
+	app, err := ui.New(opts)
+	if err != nil {
+		return err
+	}
+	return app.Run()
+}
+
+func connect(ctx context.Context, c config.Context, logger *slog.Logger) (*infisical.Client, error) {
+	auth, err := creds.Authenticator(c)
+	if err != nil {
+		return nil, err
+	}
+	cl, err := infisical.New(infisical.Options{
+		Host:      c.Host,
+		Auth:      auth,
+		TLS:       infisical.TLSOptions{CAFile: c.TLS.CAFile, InsecureSkipVerify: c.TLS.InsecureSkipVerify},
+		UserAgent: "infi9/" + version,
+		Logger:    logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := cl.Login(ctx); err != nil {
+		return nil, err
+	}
+	return cl, nil
+}
+
+func loadConfig() (*config.Config, error) { return config.Load(config.DefaultPath()) }
+
+func runCtx(args []string) error {
+	if len(args) == 0 {
+		args = []string{"list"}
+	}
+	cfg, err := loadConfig()
+	if err != nil {
+		return err
+	}
+	switch args[0] {
+	case "list", "ls":
+		if len(cfg.Contexts) == 0 {
+			fmt.Println("No contexts. Add one with: infi9 ctx add NAME --host HOST --auth universal-auth --client-id ID")
+			return nil
+		}
+		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(w, "CURRENT\tNAME\tHOST\tAUTH\tPROJECT\tENV")
+		cur, _ := cfg.Current()
+		for _, c := range cfg.Contexts {
+			mark := ""
+			if cur != nil && cur.Name == c.Name {
+				mark = "*"
+			}
+			host, err := infisical.NormalizeHost(c.Host)
+			if err != nil {
+				host = c.Host
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", mark, c.Name, host, c.Auth.Method, c.Project, c.Environment)
+		}
+		return w.Flush()
+	case "use":
+		if len(args) != 2 {
+			return errors.New("usage: infi9 ctx use NAME")
+		}
+		if _, ok := cfg.Get(args[1]); !ok {
+			return fmt.Errorf("unknown context %q", args[1])
+		}
+		cfg.CurrentContext = args[1]
+		if err := cfg.Save(); err != nil {
+			return err
+		}
+		fmt.Printf("Switched to context %q.\n", args[1])
+		return nil
+	case "rm", "remove", "delete":
+		if len(args) != 2 {
+			return errors.New("usage: infi9 ctx rm NAME")
+		}
+		c, ok := cfg.Get(args[1])
+		if !ok {
+			return fmt.Errorf("unknown context %q", args[1])
+		}
+		if kind := creds.KindFor(c.Auth.Method); kind != "" {
+			_ = creds.Delete(c.Name, kind)
+		}
+		cfg.Remove(args[1])
+		if err := cfg.Save(); err != nil {
+			return err
+		}
+		fmt.Printf("Removed context %q.\n", args[1])
+		return nil
+	case "add", "set":
+		return ctxAdd(cfg, args[1:])
+	}
+	return fmt.Errorf("unknown ctx subcommand %q", args[0])
+}
+
+func ctxAdd(cfg *config.Config, args []string) error {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return errors.New("usage: infi9 ctx add NAME --host HOST --auth universal-auth|token|infisical-cli [--client-id ID] [--org-slug SLUG] [--project REF] [--env SLUG] [--path PATH] [--danger] [--ca-file FILE] [--insecure-skip-verify] [--cli-path PATH]")
+	}
+	name := args[0]
+	c := config.Context{Name: name}
+	if old, ok := cfg.Get(name); ok {
+		c = *old
+	}
+	fs := flag.NewFlagSet("ctx add", flag.ContinueOnError)
+	host := fs.String("host", c.Host, "us, eu, or the URL of a self-hosted instance")
+	method := fs.String("auth", c.Auth.Method, "universal-auth, token or infisical-cli")
+	clientID := fs.String("client-id", c.Auth.ClientID, "")
+	org := fs.String("org-slug", c.Auth.OrganizationSlug, "")
+	cliPath := fs.String("cli-path", c.Auth.CLIPath, "")
+	project := fs.String("project", c.Project, "")
+	env := fs.String("env", c.Environment, "")
+	path := fs.String("path", c.Path, "")
+	danger := fs.Bool("danger", c.Danger, "")
+	ca := fs.String("ca-file", c.TLS.CAFile, "")
+	insecure := fs.Bool("insecure-skip-verify", c.TLS.InsecureSkipVerify, "")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	h, err := infisical.NormalizeHost(*host)
+	if err != nil {
+		return err
+	}
+	c.Host = h
+	c.Auth = config.Auth{Method: *method, ClientID: *clientID, OrganizationSlug: *org, CLIPath: *cliPath}
+	if c.Auth.Method == "" {
+		c.Auth.Method = config.AuthUniversal
+	}
+	if c.Auth.Method == config.AuthUniversal && c.Auth.ClientID == "" {
+		return errors.New("--client-id is required for universal-auth")
+	}
+	c.Project, c.Environment, c.Path, c.Danger = *project, *env, *path, *danger
+	c.TLS = config.TLS{CAFile: *ca, InsecureSkipVerify: *insecure}
+	cfg.Upsert(c)
+	if cfg.CurrentContext == "" {
+		cfg.CurrentContext = name
+	}
+	if err := cfg.Save(); err != nil {
+		return err
+	}
+	fmt.Printf("Saved context %q to %s.\n", name, cfg.Path())
+	if kind := creds.KindFor(c.Auth.Method); kind != "" {
+		fmt.Printf("Next: infi9 login %s   (stores the %s in the OS keyring)\n", name, kind)
+	}
+	return nil
+}
+
+func pickContext(cfg *config.Config, args []string) (*config.Context, error) {
+	if len(args) > 1 {
+		return nil, errors.New("too many arguments")
+	}
+	if len(args) == 1 {
+		c, ok := cfg.Get(args[0])
+		if !ok {
+			return nil, fmt.Errorf("unknown context %q", args[0])
+		}
+		return c, nil
+	}
+	c, ok := cfg.Current()
+	if !ok {
+		return nil, errors.New("no current context; pass a context name")
+	}
+	return c, nil
+}
+
+func runLogin(args []string) error {
+	cfg, err := loadConfig()
+	if err != nil {
+		return err
+	}
+	c, err := pickContext(cfg, args)
+	if err != nil {
+		return err
+	}
+	kind := creds.KindFor(c.Auth.Method)
+	if kind == "" {
+		fmt.Printf("Context %q uses the Infisical CLI's session; run `infisical login` instead.\n", c.Name)
+		return nil
+	}
+	label := "Client secret"
+	if kind == creds.KindToken {
+		label = "Access token"
+	}
+	value, err := readSecret(fmt.Sprintf("%s for %s: ", label, c.Name))
+	if err != nil {
+		return err
+	}
+	if value == "" {
+		return errors.New("nothing entered")
+	}
+	if err := creds.Save(c.Name, kind, value); err != nil {
+		return err
+	}
+	fmt.Println("Stored in the OS keyring. Verifying…")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cl, err := connect(ctx, *c, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		return fmt.Errorf("credential saved, but login failed: %w", err)
+	}
+	ps, err := cl.ListProjects(ctx)
+	if err != nil {
+		return fmt.Errorf("logged in, but listing projects failed: %w", err)
+	}
+	fmt.Printf("OK: logged in to %s, %d project(s) visible.\n", cl.Host(), len(ps))
+	return nil
+}
+
+func runLogout(args []string) error {
+	cfg, err := loadConfig()
+	if err != nil {
+		return err
+	}
+	c, err := pickContext(cfg, args)
+	if err != nil {
+		return err
+	}
+	kind := creds.KindFor(c.Auth.Method)
+	if kind == "" {
+		fmt.Printf("Context %q stores nothing; use `infisical logout` for the CLI session.\n", c.Name)
+		return nil
+	}
+	if err := creds.Delete(c.Name, kind); err != nil {
+		return err
+	}
+	fmt.Printf("Removed the %s for %q from the OS keyring.\n", kind, c.Name)
+	return nil
+}
+
+// readSecret reads a line without echo when stdin is a terminal.
+func readSecret(prompt string) (string, error) {
+	fmt.Fprint(os.Stderr, prompt)
+	fd := int(os.Stdin.Fd())
+	if term.IsTerminal(fd) {
+		b, err := term.ReadPassword(fd)
+		fmt.Fprintln(os.Stderr)
+		return strings.TrimSpace(string(b)), err
+	}
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	return strings.TrimSpace(line), nil
+}
