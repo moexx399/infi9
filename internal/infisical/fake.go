@@ -26,6 +26,8 @@ type Fake struct {
 	Ops *FakeOps
 	// Err, when set, is returned by every call (for error-path tests).
 	Err error
+	// Fail returns an error from one method only (by name).
+	Fail map[string]error
 	// Calls counts calls per method name.
 	Calls map[string]int
 }
@@ -44,6 +46,9 @@ func (f *Fake) call(name string) error {
 		f.Calls = map[string]int{}
 	}
 	f.Calls[name]++
+	if err := f.Fail[name]; err != nil {
+		return err
+	}
 	return f.Err
 }
 

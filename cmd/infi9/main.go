@@ -17,6 +17,7 @@ import (
 	"github.com/moexx399/infi9/internal/config"
 	"github.com/moexx399/infi9/internal/creds"
 	"github.com/moexx399/infi9/internal/infisical"
+	"github.com/moexx399/infi9/internal/report"
 	"github.com/moexx399/infi9/internal/ui"
 	"golang.org/x/term"
 )
@@ -33,6 +34,8 @@ Usage:
   infi9 ctx rm NAME             remove a context and its stored credential
   infi9 login [NAME]            store a context's client secret or token in the OS keyring
   infi9 logout [NAME]           remove it from the keyring
+  infi9 report [CHECK...]       health report for cron/CI (exit 0 ok, 1 warn, 2 crit, 3 unknown)
+  infi9 status [CHECK...]       one-line status for tmux (see infi9 report --help)
   infi9 version
 
 TUI flags:
@@ -43,6 +46,8 @@ TUI flags:
   --refresh DUR     auto-refresh interval, e.g. 30s (default: config, off)
   --demo            explore sample data without an Infisical server
   --readonly        disable approving/rejecting PAM requests (infi9's only write)
+  --no-mouse        leave the mouse to the terminal (native text selection)
+  --no-cache        ignore the on-disk metadata cache for this run
   --skin NAME       color skin: default, dracula, monokai, nord, solarized-dark
   --debug-log FILE  log API requests (method, path, status, timing; never values)
 
@@ -68,6 +73,14 @@ func run(args []string) error {
 			return runCtx(args[1:])
 		case "login":
 			return runLogin(args[1:])
+		case "report":
+			code, err := runReport(args[1:], os.Stdout)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "infi9:", err)
+			}
+			os.Exit(code)
+		case "status":
+			os.Exit(runStatus(args[1:], os.Stdout, os.Stderr))
 		case "logout":
 			return runLogout(args[1:])
 		case "version", "--version", "-v":
@@ -91,6 +104,8 @@ func runTUI(args []string) error {
 	refresh := fs.Duration("refresh", -1, "")
 	demo := fs.Bool("demo", false, "")
 	readOnly := fs.Bool("readonly", false, "")
+	noMouse := fs.Bool("no-mouse", false, "")
+	noCache := fs.Bool("no-cache", false, "")
 	skin := fs.String("skin", "", "")
 	debugLog := fs.String("debug-log", "", "")
 	if err := fs.Parse(args); err != nil {
@@ -144,6 +159,12 @@ func runTUI(args []string) error {
 		Path:            *path,
 		RefreshInterval: cfg.RefreshInterval.Duration,
 		ClipboardClear:  cfg.ClipboardClearAfter.Duration,
+		NoMouse:         *noMouse || (cfg.Mouse != nil && !*cfg.Mouse),
+		StateDir:        report.DefaultCacheDir(),
+		CacheTTL:        cfg.Cache.TTL.Duration,
+	}
+	if cfg.Cache.Enabled && !*noCache {
+		opts.CacheDir = report.DefaultCacheDir()
 	}
 	if *refresh >= 0 {
 		opts.RefreshInterval = *refresh

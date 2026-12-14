@@ -166,6 +166,7 @@ type prompt struct {
 	mode     promptMode
 	open_    bool
 	onSubmit func(string)
+	histIdx  int
 }
 
 func newPrompt(a *App) *prompt {
@@ -202,6 +203,7 @@ func newPrompt(a *App) *prompt {
 			}
 		}
 	})
+	p.SetInputCapture(p.historyKey)
 	p.SetAutocompleteFunc(p.complete)
 	p.SetAutocompleteStyles(colBg, tcell.StyleDefault.Foreground(colRow).Background(colBg),
 		tcell.StyleDefault.Foreground(colCursorFg).Background(colCursorBg))
@@ -213,6 +215,7 @@ func (p *prompt) active() bool { return p.open_ }
 func (p *prompt) open(m promptMode) {
 	p.mode = m
 	p.open_ = true
+	p.histIdx = -1
 	p.SetText("")
 	if m == promptFilter {
 		p.SetBorderColor(colFilter)

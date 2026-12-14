@@ -28,6 +28,9 @@ type FakeOps struct {
 	ApprovalsUser  bool // false: behave like a machine identity (401)
 	Decisions      []string
 	OrgIdentityErr error
+	Gateways       []Gateway
+	Relays         []Relay
+	Connections    []AppConnection
 }
 
 func (f *Fake) ops() *FakeOps {
@@ -180,6 +183,30 @@ func (f *Fake) ListClientSecrets(_ context.Context, identityID string) ([]Client
 		return nil, err
 	}
 	return f.ops().ClientSecrets[identityID], nil
+}
+
+// ListGateways implements API.
+func (f *Fake) ListGateways(context.Context) ([]Gateway, error) {
+	if err := f.call("ListGateways"); err != nil {
+		return nil, err
+	}
+	return f.ops().Gateways, nil
+}
+
+// ListRelays implements API.
+func (f *Fake) ListRelays(context.Context) ([]Relay, error) {
+	if err := f.call("ListRelays"); err != nil {
+		return nil, err
+	}
+	return f.ops().Relays, nil
+}
+
+// ListAppConnections implements API.
+func (f *Fake) ListAppConnections(context.Context) ([]AppConnection, error) {
+	if err := f.call("ListAppConnections"); err != nil {
+		return nil, err
+	}
+	return f.ops().Connections, nil
 }
 
 // ListKMSKeys implements API.
@@ -382,4 +409,62 @@ func (f *Fake) addDemoOps(now time.Time) {
 	o.Approvals[0].RequestData.Duration = "1h"
 	o.Approvals[1].RequestData.Duration = "30m"
 	o.ApprovalsUser = true
+
+	o.Relays = []Relay{
+		{ID: "rl-1", Name: "relay-us-east", Host: "relay-us-east.acme.dev", Heartbeat: ago(40 * time.Second), CreatedAt: ago(200 * day)},
+		{ID: "rl-2", Name: "relay-eu", Host: "relay-eu.acme.dev", Heartbeat: ago(5 * time.Hour), CreatedAt: ago(100 * day)},
+	}
+	o.Gateways = []Gateway{
+		{ID: "gw-1", Name: "dc1-gateway", RelayID: "rl-1", Heartbeat: ago(20 * time.Second), HeartbeatTTL: 60, CLIVersion: "0.45.9", Identity: &Named{Name: "gw-dc1"}, ResourceCount: 4, CreatedAt: ago(200 * day)},
+		{ID: "gw-2", Name: "k8s-gateway", DirectAddress: "10.4.0.12:8443", DirectHeartbeat: ago(10 * time.Second), HeartbeatTTL: 60, CLIVersion: "0.45.11", ResourceCount: 2, CreatedAt: ago(60 * day)},
+		{ID: "gw-3", Name: "dc2-gateway", RelayID: "rl-2", Heartbeat: ago(3 * time.Hour), HeartbeatTTL: 60, CLIVersion: "0.41.2", ResourceCount: 1, CreatedAt: ago(300 * day)},
+		{ID: "gw-4", Name: "new-gateway", CreatedAt: ago(1 * day)},
+	}
+	rot := func(status, msg string, next time.Time) *struct {
+		RotationStatus      string    `json:"rotationStatus"`
+		LastRotationMessage string    `json:"lastRotationMessage"`
+		NextRotationAt      time.Time `json:"nextRotationAt"`
+	} {
+		return &struct {
+			RotationStatus      string    `json:"rotationStatus"`
+			LastRotationMessage string    `json:"lastRotationMessage"`
+			NextRotationAt      time.Time `json:"nextRotationAt"`
+		}{status, msg, next}
+	}
+	o.Connections = []AppConnection{
+		{ID: "ac-gh", Name: "github-acme", App: "github", Method: "app", CreatedAt: ago(300 * day)},
+		{ID: "ac-aws", Name: "aws-prod", App: "aws", Method: "assume-role", IsAutoRotationEnabled: true, Rotation: rot("success", "", in(20*day)), CreatedAt: ago(250 * day)},
+		{ID: "ac-pg", Name: "orders-pg", App: "postgres", Method: "username-and-password", GatewayID: "gw-3", CreatedAt: ago(120 * day)},
+		{ID: "ac-stripe", Name: "stripe", App: "stripe", Method: "api-key", IsAutoRotationEnabled: true, Rotation: rot("failed", "Stripe: restricted key lacks rak_write", ago(2*day)), CreatedAt: ago(90 * day)},
+		{ID: "ac-f5", Name: "f5-dc1", App: "f5-big-ip", Method: "basic-auth", GatewayID: "gw-1", CreatedAt: ago(80 * day)},
+		{ID: "ac-vercel", Name: "vercel", App: "vercel", Method: "api-token", Project: &Named{Name: "web-frontend"}, CreatedAt: ago(30 * day)},
+	}
+	// Wire syncs and rotations to their connections.
+	for _, list := range o.SecretSyncs {
+		for i := range list {
+			for _, c := range o.Connections {
+				if list[i].Connection != nil && list[i].Connection.Name == c.Name {
+					list[i].Connection.ID = c.ID
+				}
+			}
+		}
+	}
+	for _, list := range o.Rotations {
+		for i := range list {
+			for _, c := range o.Connections {
+				if list[i].Connection != nil && list[i].Connection.Name == c.Name {
+					list[i].Connection.ID = c.ID
+				}
+			}
+		}
+	}
+	for _, list := range o.PkiSyncs {
+		for i := range list {
+			for _, c := range o.Connections {
+				if list[i].AppConnectionName == c.Name {
+					list[i].ConnectionID = c.ID
+				}
+			}
+		}
+	}
 }

@@ -68,6 +68,11 @@ type API interface {
 	ListOrgIdentities(ctx context.Context, orgID string) ([]OrgIdentity, error)
 	ListClientSecrets(ctx context.Context, identityID string) ([]ClientSecret, error)
 
+	// Networking and credentials (organization-wide).
+	ListGateways(ctx context.Context) ([]Gateway, error)
+	ListRelays(ctx context.Context) ([]Relay, error)
+	ListAppConnections(ctx context.Context) ([]AppConnection, error)
+
 	// KMS and secret scanning projects.
 	ListKMSKeys(ctx context.Context, projectID string) ([]KMSKey, error)
 	ListScanFindings(ctx context.Context, projectID string) ([]ScanFinding, error)

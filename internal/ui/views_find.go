@@ -45,6 +45,8 @@ func newFindView(a *App, pattern string) *tableView {
 		a.push(sv)
 	})}
 	v.fetch = func(ctx context.Context, api infisical.API) (func(), error) {
+		var st infisical.CacheStats
+		ctx = a.cacheCtx(ctx, &st)
 		ps, err := api.ListProjects(ctx)
 		if err != nil {
 			return nil, err
@@ -117,7 +119,7 @@ func newFindView(a *App, pattern string) *tableView {
 			if failed > 0 {
 				a.flash(colWarn, fmt.Sprintf("%d of %d environments could not be searched (no access?)", failed, len(jobs)))
 			} else {
-				a.flash(colOK, fmt.Sprintf("%d match(es) in %d environments", len(found), len(jobs)))
+				a.flash(colOK, fmt.Sprintf("%d match(es) in %d environments%s", len(found), len(jobs), cacheNote(&st)))
 			}
 		}, nil
 	}

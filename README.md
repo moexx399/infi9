@@ -34,7 +34,9 @@
   `--readonly` or `readOnly: true`. Starting a PAM session is delegated to
   the Infisical CLI.
 - **k9s extras.** Hotkeys, plugins that shell out with the current
-  selection, and color skins.
+  selection, color skins, mouse support and `:history`.
+- **Headless health checks.** `infi9 report` for cron and CI (exit codes,
+  JSON) and `infi9 status` for the tmux status bar.
 - **Values stay hidden.** Listing never asks Infisical for values
   (`viewSecretValue=false`). A value is fetched only when you reveal (`x`),
   copy (`c`), compare or export it, and it is shown masked until then.
@@ -206,10 +208,60 @@ OSC 52 sequence (which works over SSH in most terminals).
 | `:approvals` / `A` | PAM access requests waiting for you: `a` approve, `r` reject (both ask for a comment; `esc` cancels). User logins only; Infisical refuses machine identities |
 | `:keys` | KMS keys (KMS projects open here) |
 | `:findings` | secret scanning findings, unresolved and severe first; `D` data sources (scanning projects open here) |
-| `:pulse` | one screen: projects, expiring certificates, failed syncs and rotations, open findings, active PAM sessions and approvals |
+| `:pulse` | one screen: projects, expiring certificates, failed syncs and rotations, gateways, connections, open findings, active PAM sessions and approvals |
+| `:gateways` | gateways and relays: unreachable (no heartbeat within TTL + 30s; relays: 1h) or never registered, failures first |
+| `:connections` | app connections: failed credential rotation, unreachable gateway, and how many syncs/rotations using each one fail; `enter` describes (credentials are never read) |
+| `:history` | recent places (project, env, folder) and commands; `enter` goes back there. `↑`/`↓` in the command bar recall earlier commands |
+
+Mouse: click selects, double-click opens, the wheel scrolls, and clicking a
+breadcrumb jumps back to it. `--no-mouse` or `mouse: false` leaves the mouse
+to the terminal for native text selection.
 
 Org-wide views (`:find`, `:syncs`, `:rot`, `:expiry`, `:pulse`) skip
 projects the identity cannot read and say how many were skipped.
+
+## Reports and the tmux status bar
+
+The same checks run without the UI:
+
+```sh
+infi9 report                       # all checks, human-readable
+infi9 report syncs rotations       # only some checks
+infi9 report --format json         # for scripts
+infi9 report --window 14d --critical 3d expiry
+```
+
+Checks: `expiry` (certificates, CAs, universal-auth client secrets),
+`syncs` (secret and certificate syncs), `rotations`, `findings` (unresolved
+secret scanning findings), `gateways` (gateways and relays) and
+`connections` (app connections). The exit code is the worst severity:
+0 ok, 1 warning, 2 critical, 3 unknown (nothing could be checked), so cron
+or CI can alert on it; `--exit-zero` turns that off. Projects the identity
+cannot read are listed under NOTES instead of failing the run.
+
+```cron
+# Daily at 8: mail (or pipe to your alerting) only when something is wrong.
+0 8 * * * infi9 report --context prod >/tmp/infi9.txt || mail -s "infisical: $(head -1 /tmp/infi9.txt)" ops@example.com </tmp/infi9.txt
+```
+
+`infi9 status` prints one short line for status bars: `infi9 ✗2 ⚠3`
+(critical and warning counts), `infi9 ✓` when all is well, `infi9 ?` when
+it cannot check (and `~` when it shows an older result because a refresh
+failed). Results are cached for `--cache` (default 5m) in the user cache
+directory, so a status bar polling every few seconds makes one set of API
+calls per 5 minutes, and only one process refreshes at a time.
+
+```tmux
+# ~/.tmux.conf
+set -g status-interval 60
+set -g status-right-length 60
+set -g status-right '#(infi9 status) %H:%M'
+# one per environment, only some checks:
+# set -g status-right '#(infi9 status --context prod --label prod syncs gateways) %H:%M'
+```
+
+`--format tmux` (the default) colors the counts with `#[fg=...]`; use
+`--format plain` for other status bars (i3blocks, polybar, starship, …).
 
 ## Configuration
 
@@ -244,6 +296,11 @@ No credentials are written to this file.
 ### Read-only, hotkeys, plugins and skins
 
 ```yaml
+mouse: false              # keep native terminal text selection (also: --no-mouse)
+cache:                    # remember project lists and key names (never values) between runs
+  enabled: true           # makes startup and :find fast; ctrl-r always fetches fresh
+  ttl: 10m                # default 5m; --no-cache ignores it for one run
+
 readOnly: true            # disables approving/rejecting PAM requests (also: --readonly, or per context)
 skin: dracula             # default, dracula, monokai, nord, solarized-dark (also: --skin)
 colors:                   # override single slots: logo, border, title, row, ok, warn, error, cursor-bg, ...
@@ -273,6 +330,15 @@ Plugins get these variables (in `args` and the environment): `INFI9_CONTEXT`,
 `INFI9_ACCOUNT`/`INFI9_ACCOUNT_ID` in PAM accounts. Secret values are never
 passed.
 
+### Files infi9 writes
+
+All in the user cache directory (`~/.cache/infi9` on Linux,
+`~/Library/Caches/infi9` on macOS), directories 0700 and files 0600:
+`history.json` (recent places and commands), `report-*.json` (cached
+`infi9 status` results: names of failing objects and error messages) and,
+only with `cache.enabled`, `meta-*.json` (project lists, secret key names
+and paths; never values). Delete the directory at any time.
+
 ## Screenshots
 
 | | |
@@ -286,7 +352,8 @@ passed.
 | ![Expiring](docs/expiry.png) | ![Syncs](docs/syncs.png) |
 | ![Find](docs/find.png) | ![Audit](docs/audit.png) |
 | ![Access](docs/access.png) | ![Approvals](docs/approvals.png) |
-| ![Findings](docs/findings.png) | |
+| ![Findings](docs/findings.png) | ![Gateways](docs/gateways.png) |
+| ![Connections](docs/connections.png) | ![History](docs/history.png) |
 
 ## License
 

@@ -122,6 +122,7 @@ type PkiSync struct {
 	HealthStatus      string    `json:"lastHealthCheckStatus"`
 	HealthMessage     string    `json:"lastHealthCheckMessage"`
 	AppConnectionName string    `json:"appConnectionName"`
+	ConnectionID      string    `json:"connectionId"`
 	CreatedAt         time.Time `json:"createdAt"`
 }
 

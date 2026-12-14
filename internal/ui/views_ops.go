@@ -12,6 +12,7 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/moexx399/infi9/internal/infisical"
+	"github.com/moexx399/infi9/internal/report"
 	"github.com/rivo/tview"
 )
 
@@ -736,6 +737,54 @@ func newPulseView(a *App) *tableView {
 			}
 			addLine(line{key: "4rot", area: "Rotations", status: fmt.Sprintf("%d failed of %d", failed, total), color: color})
 		})
+		run(func() {
+			gws, _, err := report.Gateways(ctx, api, time.Now())
+			if err != nil {
+				addLine(line{key: "7gw", area: "Gateways", status: "not readable", color: colDim})
+				return
+			}
+			down, unreg := 0, 0
+			for _, g := range gws {
+				switch g.Status {
+				case "unreachable":
+					down++
+				case "unregistered":
+					unreg++
+				}
+			}
+			color := colOK
+			if unreg > 0 {
+				color = colWarn
+			}
+			if down > 0 {
+				color = colErr
+			}
+			addLine(line{key: "7gw", area: "Gateways", status: fmt.Sprintf("%d unreachable of %d", down, len(gws)), detail: fmt.Sprintf("%d never registered", unreg), color: color})
+		})
+		run(func() {
+			cs, _, err := report.Connections(ctx, api, ps, time.Now())
+			if err != nil {
+				addLine(line{key: "8conn", area: "Connections", status: "not readable", color: colDim})
+				return
+			}
+			var broken, degraded int
+			for _, c := range cs {
+				switch c.Severity {
+				case report.Crit:
+					broken++
+				case report.Warn:
+					degraded++
+				}
+			}
+			color := colOK
+			if degraded > 0 {
+				color = colWarn
+			}
+			if broken > 0 {
+				color = colErr
+			}
+			addLine(line{key: "8conn", area: "Connections", status: fmt.Sprintf("%d broken, %d degraded of %d", broken, degraded, len(cs)), color: color})
+		})
 		for _, p := range ps {
 			switch p.Type {
 			case infisical.ProjectSecretScanning:
@@ -808,6 +857,10 @@ func newPulseView(a *App) *tableView {
 					opens[l.key] = func() { a.runCommand("proj " + id) }
 				case l.key == "6pam":
 					opens[l.key] = func() { a.runCommand("approvals") }
+				case l.key == "7gw":
+					opens[l.key] = func() { a.push(newGatewaysView(a)) }
+				case l.key == "8conn":
+					opens[l.key] = func() { a.push(newConnectionsView(a)) }
 				}
 			}
 			v.t.setRows(rows)

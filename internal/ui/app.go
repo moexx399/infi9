@@ -39,6 +39,15 @@ type Options struct {
 	ReadOnly bool
 	Hotkeys  []Hotkey
 	Plugins  []Plugin
+	// NoMouse leaves the mouse to the terminal (native text selection).
+	NoMouse bool
+	// StateDir keeps command history and recent places; "" keeps them in
+	// memory only.
+	StateDir string
+	// CacheDir persists project and key-name metadata between runs ("" =
+	// memory only). CacheTTL is how long cached metadata is used (0 = 5m).
+	CacheDir string
+	CacheTTL time.Duration
 }
 
 // App is the infi9 TUI.
@@ -68,12 +77,15 @@ type App struct {
 	root   *tview.Flex
 	body   *tview.Flex
 
-	flashSeq int
-	hotkeys  []boundHotkey
-	plugins  []boundPlugin
-	connSeq  int
-	quit     context.CancelFunc
-	baseCtx  context.Context
+	flashSeq   int
+	hist       *history
+	forceFresh bool
+	cache      *infisical.Cached
+	hotkeys    []boundHotkey
+	plugins    []boundPlugin
+	connSeq    int
+	quit       context.CancelFunc
+	baseCtx    context.Context
 
 	mu      sync.Mutex
 	stopped bool
@@ -93,6 +105,7 @@ func New(opts Options) (*App, error) {
 	a.tv.SetScreen(a.scr)
 	a.clip = clipboard.New(a.osc52, opts.ClipboardClear)
 	a.bindExtensions()
+	a.hist = loadHistory(opts.StateDir)
 
 	a.header = newHeader(a)
 	a.prompt = newPrompt(a)
@@ -106,6 +119,9 @@ func New(opts Options) (*App, error) {
 		AddItem(a.crumbs, 1, 0, false).
 		AddItem(a.flashV, 1, 0, false)
 	a.tv.SetRoot(a.root, true).SetInputCapture(a.onKey)
+	if !opts.NoMouse {
+		a.tv.EnableMouse(true).SetMouseCapture(a.onMouse)
+	}
 	return a, nil
 }
 
@@ -172,8 +188,16 @@ func (a *App) connect(c config.Context, startup bool) {
 		defer cancel()
 		api, err := a.opts.Connect(ctx, c)
 		var who infisical.Identity
+		var cached *infisical.Cached
 		if err == nil {
 			who, _ = api.Whoami(ctx)
+			ttl := a.opts.CacheTTL
+			if ttl <= 0 {
+				ttl = 5 * time.Minute
+			}
+			cached = &infisical.Cached{API: api, Dir: a.opts.CacheDir, TTL: ttl,
+				Key: infisical.CacheKey(api.Host(), c.Name+"|"+who.ID)}
+			api = cached
 		}
 		a.queue(func() {
 			if seq != a.connSeq {
@@ -186,7 +210,7 @@ func (a *App) connect(c config.Context, startup bool) {
 				a.flash(colErr, fmt.Sprintf("%s: %v", c.Name, err))
 				return
 			}
-			a.api, a.who = api, who
+			a.api, a.who, a.cache = api, who, cached
 			a.header.update()
 			a.flash(colOK, fmt.Sprintf("Connected to %s", c.Name))
 			project, env, path := c.Project, c.Environment, c.Path
@@ -245,9 +269,14 @@ func (a *App) load(fetch func(ctx context.Context, api infisical.API) (apply fun
 		}
 		return
 	}
+	fresh := a.forceFresh
+	a.forceFresh = false
 	go func() {
 		ctx, cancel := context.WithTimeout(a.baseCtx, 45*time.Second)
 		defer cancel()
+		if fresh {
+			ctx = context.WithValue(ctx, freshKey{}, true)
+		}
 		apply, err := fetch(ctx, api)
 		a.queue(func() {
 			if api != a.api { // context switched meanwhile
@@ -382,6 +411,7 @@ func (a *App) updateCrumbs() {
 // setScope records where the user is, for commands and the header.
 func (a *App) setScope(p *infisical.Project, env, path string) {
 	a.project, a.env, a.path = p, env, path
+	a.recordPlace(p, env, path)
 	a.header.update()
 }
 
@@ -429,7 +459,9 @@ func (a *App) onKey(ev *tcell.EventKey) *tcell.EventKey {
 		return nil
 	case ev.Key() == tcell.KeyCtrlR:
 		if v != nil {
+			a.forceFresh = true
 			v.reload()
+			a.forceFresh = false
 		}
 		return nil
 	case ev.Key() == tcell.KeyEscape:
@@ -475,7 +507,9 @@ func (a *App) autoRefresh(every time.Duration) {
 			a.queue(func() {
 				if v := a.top(); v != nil && !a.prompt.active() && a.api != nil {
 					if r, ok := v.(interface{ autoReload() }); ok {
+						a.forceFresh = true
 						r.autoReload()
+						a.forceFresh = false
 					}
 				}
 			})
@@ -516,6 +550,9 @@ var commands = []struct {
 	{[]string{"keys", "kms"}, "KMS keys"},
 	{[]string{"findings", "scan"}, "Secret scanning findings"},
 	{[]string{"pulse", "overview"}, "Health overview"},
+	{[]string{"gateways", "gw", "relays"}, "Gateways and relays with health"},
+	{[]string{"connections", "conns", "conn"}, "App connections and what depends on them"},
+	{[]string{"history", "hist"}, "Recently visited places and commands"},
 	{[]string{"help", "h"}, "Key bindings"},
 	{[]string{"q", "quit", "q!", "exit"}, "Quit"},
 }
@@ -536,6 +573,7 @@ func (a *App) runCommand(line string) {
 		return
 	}
 	verb, arg := strings.ToLower(fields[0]), strings.Join(fields[1:], " ")
+	a.recordCommand(line)
 	is := func(names ...string) bool {
 		for _, n := range names {
 			if verb == n {
@@ -555,8 +593,14 @@ func (a *App) runCommand(line string) {
 			return
 		}
 		a.push(newContextsView(a))
+	case is("history", "hist"):
+		a.push(newHistoryView(a))
 	case a.api == nil:
 		a.flash(colWarn, "not connected; pick a context with :ctx")
+	case is("gateways", "gw", "relays"):
+		a.push(newGatewaysView(a))
+	case is("connections", "conns", "conn"):
+		a.push(newConnectionsView(a))
 	case is("proj", "project", "projects", "p"):
 		pv := newProjectsView(a, arg)
 		pv.open = arg

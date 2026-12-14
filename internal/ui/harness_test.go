@@ -183,3 +183,16 @@ func (h *harness) snapshot(name string) {
 		h.t.Fatal(err)
 	}
 }
+
+// find returns the screen cell of the first occurrence of s (-1, -1 if
+// absent). Each cell holds one rune, so rune offsets are columns.
+func (h *harness) find(s string) (int, int) {
+	for y, line := range strings.Split(h.text(), "\n") {
+		r := []rune(line)
+		if i := strings.Index(line, s); i >= 0 {
+			return len([]rune(line[:i])), y
+		}
+		_ = r
+	}
+	return -1, -1
+}

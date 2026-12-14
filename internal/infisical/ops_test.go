@@ -208,3 +208,36 @@ func TestPamApprovalsAndDecisionNeverRetried(t *testing.T) {
 	}
 	var _ Writer = c
 }
+
+func TestNetworkEndpoints(t *testing.T) {
+	rc := newRecorder(t, map[string]any{
+		"/api/v2/gateways":        []map[string]any{{"id": "g", "name": "dc1", "relayId": "r", "heartbeat": "2026-12-13T10:00:00Z", "heartbeatTTL": 60, "connectedResourcesCount": 3, "identity": map[string]any{"name": "gw"}}},
+		"/api/v1/relays":          []map[string]any{{"id": "r", "name": "relay", "host": "relay.example", "heartbeat": "2026-12-13T10:00:00Z"}},
+		"/api/v1/app-connections": map[string]any{"appConnections": []map[string]any{{"id": "c", "name": "aws", "app": "aws", "method": "assume-role", "gatewayId": "g", "credentials": map[string]any{"roleArn": "x"}}}},
+	})
+	c := newTestClient(t, rc, nil)
+	ctx := context.Background()
+	gws, err := c.ListGateways(ctx)
+	if err != nil || gws[0].ResourceCount != 3 || gws[0].Identity.Name != "gw" {
+		t.Fatalf("gateways = %+v, %v", gws, err)
+	}
+	now := time.Date(2026, 12, 13, 10, 1, 0, 0, time.UTC)
+	if !gws[0].Healthy(now) || gws[0].Healthy(now.Add(time.Minute)) {
+		t.Fatal("gateway health window: TTL 60s + 30s buffer")
+	}
+	rs, err := c.ListRelays(ctx)
+	if err != nil || !rs[0].Healthy(now) || rs[0].Healthy(now.Add(2*time.Hour)) {
+		t.Fatalf("relays = %+v, %v", rs, err)
+	}
+	cs, err := c.ListAppConnections(ctx)
+	if err != nil || cs[0].GatewayID != "g" {
+		t.Fatalf("connections = %+v, %v", cs, err)
+	}
+	if (Gateway{Name: "new"}).Registered() {
+		t.Fatal("a gateway that never connected is not registered")
+	}
+	direct := Gateway{DirectAddress: "10.0.0.1:443", DirectHeartbeat: now, HeartbeatTTL: 60}
+	if !direct.Healthy(now) {
+		t.Fatal("direct heartbeat ignored")
+	}
+}

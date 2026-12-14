@@ -38,11 +38,17 @@ func newProjectsView(a *App, sel string) *projectsView {
 		}),
 	}
 	v.fetch = func(ctx context.Context, api infisical.API) (func(), error) {
-		ps, err := api.ListProjects(ctx)
+		var st infisical.CacheStats
+		ps, err := api.ListProjects(a.cacheCtx(ctx, &st))
 		if err != nil {
 			return nil, err
 		}
-		return func() { v.apply(ps) }, nil
+		return func() {
+			v.apply(ps)
+			if n := cacheNote(&st); n != "" {
+				a.flash(colFlashInfo, fmt.Sprintf("%d project(s)%s", len(ps), n))
+			}
+		}, nil
 	}
 	v.onShow = func() { a.setScope(a.project, "", "") }
 	v.afterLoad = v.afterLoaded

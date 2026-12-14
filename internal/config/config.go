@@ -71,6 +71,12 @@ type Context struct {
 	TLS      TLS  `yaml:"tls,omitempty"`
 }
 
+// CacheConfig controls the on-disk metadata cache.
+type CacheConfig struct {
+	Enabled bool     `yaml:"enabled,omitempty"`
+	TTL     Duration `yaml:"ttl,omitempty"` // default 5m
+}
+
 // Hotkey runs a command-bar line on a key press (k9s hotkeys).
 type Hotkey struct {
 	Key         string `yaml:"key"`
@@ -101,11 +107,16 @@ type Config struct {
 	// ReadOnly applies to every context.
 	ReadOnly bool `yaml:"readOnly,omitempty"`
 	// Skin is a built-in palette; Colors overrides single slots.
-	Skin     string            `yaml:"skin,omitempty"`
-	Colors   map[string]string `yaml:"colors,omitempty"`
-	Hotkeys  []Hotkey          `yaml:"hotkeys,omitempty"`
-	Plugins  []Plugin          `yaml:"plugins,omitempty"`
-	Contexts []Context         `yaml:"contexts"`
+	Skin    string            `yaml:"skin,omitempty"`
+	Colors  map[string]string `yaml:"colors,omitempty"`
+	Hotkeys []Hotkey          `yaml:"hotkeys,omitempty"`
+	// Mouse can be set to false to keep native terminal text selection.
+	Mouse *bool `yaml:"mouse,omitempty"`
+	// Cache persists project and key-name metadata (never values) on disk
+	// so startup and :find are fast. Off by default.
+	Cache    CacheConfig `yaml:"cache,omitempty"`
+	Plugins  []Plugin    `yaml:"plugins,omitempty"`
+	Contexts []Context   `yaml:"contexts"`
 
 	path string
 }

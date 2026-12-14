@@ -1,0 +1,3 @@
+kind: Added
+body: 'Mouse support (click, double-click to open, wheel, clickable breadcrumbs; --no-mouse or mouse: false disables it), :history of recent places and commands with up/down recall in the command bar, and an optional on-disk metadata cache (cache.enabled) that makes startup and :find fast.'
+time: 2026-12-13T21:55:53.74318689-06:00

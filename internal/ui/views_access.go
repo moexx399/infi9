@@ -373,7 +373,7 @@ func newApprovalsView(a *App, p infisical.Project) *tableView {
 			a.flash(colWarn, "this context is read-only: approvals are disabled")
 			return
 		}
-		w, ok := a.api.(infisical.Writer)
+		w, ok := infisical.AsWriter(a.api)
 		if !ok {
 			a.flash(colErr, "approvals are not available for this connection")
 			return

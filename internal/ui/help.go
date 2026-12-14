@@ -79,6 +79,10 @@ func newHelpView(a *App) *helpView {
 	key(":access", "Users, groups and identities in the project (m on a project); r roles")
 	key(":identities", "Machine identities; enter shows universal-auth client secrets")
 	key(":pulse", "One-screen health overview")
+	key(":gateways", "Gateways and relays: unreachable or never registered")
+	key(":connections", "App connections: failed credential rotation, dead gateway, failing syncs/rotations using them")
+	key(":history", "Recent places and commands; ↑/↓ in the command bar recalls commands")
+	key("mouse", "Click selects, double-click opens, wheel scrolls, click a breadcrumb to go back (--no-mouse disables)")
 
 	section("PAM approvals")
 	key("A / :approvals", "Requests waiting for you; a approves, r rejects (asks for a comment)")
