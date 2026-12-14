@@ -318,7 +318,7 @@ func runCtx(args []string) error {
 
 func ctxAdd(cfg *config.Config, args []string) error {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return errors.New("usage: infi9 ctx add NAME --host HOST --auth universal-auth|oidc-auth|token|infisical-cli [--client-id ID] [--identity-id ID] [--jwt-file FILE | --jwt-command CMD] [--org-slug SLUG] [--project REF] [--env SLUG] [--path PATH] [--danger] [--ca-file FILE] [--insecure-skip-verify] [--cli-path PATH]")
+		return errors.New("usage: infi9 ctx add NAME --host HOST --auth universal-auth|oidc-auth|token|infisical-cli [--client-id ID] [--identity-id ID] [--jwt-file FILE | --jwt-command CMD] [--org-slug SLUG] [--project REF] [--env SLUG] [--path PATH] [--danger] [--ca-file FILE] [--insecure-skip-verify] [--cli-path PATH] [--cli-profile NAME]")
 	}
 	name := args[0]
 	c := config.Context{Name: name}
@@ -334,6 +334,7 @@ func ctxAdd(cfg *config.Config, args []string) error {
 	jwtCommand := fs.String("jwt-command", c.Auth.JWTCommand, "shell command printing the OIDC JWT (oidc-auth)")
 	org := fs.String("org-slug", c.Auth.OrganizationSlug, "")
 	cliPath := fs.String("cli-path", c.Auth.CLIPath, "")
+	cliProfile := fs.String("cli-profile", c.Auth.Profile, "Infisical CLI login profile (infisical-cli)")
 	project := fs.String("project", c.Project, "")
 	env := fs.String("env", c.Environment, "")
 	path := fs.String("path", c.Path, "")
@@ -349,7 +350,7 @@ func ctxAdd(cfg *config.Config, args []string) error {
 		return err
 	}
 	c.Host = h
-	c.Auth = config.Auth{Method: *method, ClientID: *clientID, OrganizationSlug: *org, CLIPath: *cliPath,
+	c.Auth = config.Auth{Method: *method, ClientID: *clientID, OrganizationSlug: *org, CLIPath: *cliPath, Profile: *cliProfile,
 		IdentityID: *identityID, JWTFile: *jwtFile, JWTCommand: *jwtCommand}
 	if c.Auth.Method == "" {
 		c.Auth.Method = config.AuthUniversal
@@ -411,7 +412,11 @@ func runLogin(args []string) error {
 	}
 	kind := creds.KindFor(c.Auth.Method)
 	if kind == "" {
-		fmt.Printf("Context %q uses the Infisical CLI's session; run `infisical login` instead.\n", c.Name)
+		host, err := infisical.NormalizeHost(c.Host)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Context %q uses the Infisical CLI's session; run: infisical login --domain %s\n", c.Name, host)
 		return nil
 	}
 	if creds.NeedsStoredSecret(c.Auth) {

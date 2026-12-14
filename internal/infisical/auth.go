@@ -8,7 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -173,6 +176,12 @@ func machineLogin(ctx context.Context, c *Client, label, path string, body map[s
 type CLIToken struct {
 	Command string // path to the infisical binary; default "infisical"
 	Domain  string // passed as --domain when set (the API URL, e.g. https://host/api)
+	// Profile is the CLI login profile to use (--profile). When empty and
+	// INFISICAL_PROFILE is unset, the one profile logged in to Domain is
+	// picked if the CLI's default profile belongs to another instance.
+	Profile string
+	// ConfigFile is the CLI's config; default ~/.infisical/infisical-config.json.
+	ConfigFile string
 
 	mu    sync.Mutex
 	token string
@@ -199,27 +208,200 @@ func (t *CLIToken) Token(ctx context.Context, _ *Client) (string, error) {
 	if bin == "" {
 		bin = "infisical"
 	}
+	cfg, cfgErr := t.readCLIConfig()
+	profile, domain := t.Profile, t.Domain
+	if cfgErr == nil && domain != "" {
+		profile, domain = cfg.pick(profile, domain)
+	}
 	args := []string{"user", "get", "token", "--plain", "--silent"}
-	if t.Domain != "" {
-		args = append(args, "--domain", t.Domain)
+	if domain != "" {
+		args = append(args, "--domain", domain)
+	}
+	if profile != "" {
+		args = append(args, "--profile", profile)
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
-	if err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
-		}
-		return "", fmt.Errorf("infisical CLI token (run `infisical login` first): %s", msg)
-	}
 	tok := strings.TrimSpace(string(out))
-	if strings.Count(tok, ".") != 2 {
-		return "", errors.New("infisical CLI did not print a token; run `infisical login` first")
+	if err == nil && strings.Count(tok, ".") == 2 {
+		t.token = tok
+		return tok, nil
 	}
-	t.token = tok
-	return tok, nil
+	msg := strings.TrimSpace(stderr.String())
+	if msg == "" && err != nil {
+		msg = err.Error()
+	}
+	if msg == "" {
+		msg = "it did not print a token"
+	}
+	if hint := cfg.diagnose(cfgErr, profile, t.Domain); hint != "" {
+		return "", fmt.Errorf("infisical CLI token: %s\n%s", firstLine(msg), hint)
+	}
+	return "", fmt.Errorf("infisical CLI token (run `infisical login` first): %s", msg)
+}
+
+// cliConfig is the part of the Infisical CLI's config file infi9 reads:
+// profile names and domains only, never the vault passphrase.
+type cliConfig struct {
+	ActiveProfile      string `json:"activeProfile"`
+	LoggedInUserEmail  string `json:"loggedInUserEmail"`
+	LoggedInUserDomain string `json:"LoggedInUserDomain"`
+	Profiles           []struct {
+		Name   string `json:"name"`
+		Domain string `json:"domain"`
+	} `json:"profiles"`
+}
+
+type cliProfile struct{ Name, Domain string }
+
+func (t *CLIToken) readCLIConfig() (cliConfig, error) {
+	path := t.ConfigFile
+	if path == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return cliConfig{}, err
+		}
+		path = filepath.Join(home, ".infisical", "infisical-config.json")
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return cliConfig{}, err
+	}
+	var c cliConfig
+	if err := json.Unmarshal(b, &c); err != nil {
+		return cliConfig{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return c, nil
+}
+
+// profiles lists the CLI's logins, including an unmigrated legacy login.
+func (c cliConfig) profiles() []cliProfile {
+	var ps []cliProfile
+	for _, p := range c.Profiles {
+		ps = append(ps, cliProfile{p.Name, p.Domain})
+	}
+	if len(ps) == 0 && c.LoggedInUserEmail != "" {
+		ps = append(ps, cliProfile{c.LoggedInUserEmail, c.LoggedInUserDomain})
+	}
+	return ps
+}
+
+func (c cliConfig) active() string {
+	if c.ActiveProfile != "" {
+		return c.ActiveProfile
+	}
+	return c.LoggedInUserEmail
+}
+
+// pick chooses the profile and the exact --domain spelling. The CLI compares
+// --domain with the profile's domain as strings and refuses a mismatch, so
+// the profile's own spelling is passed when it is the same instance.
+func (c cliConfig) pick(profile, domain string) (string, string) {
+	ps := c.profiles()
+	if profile == "" && os.Getenv("INFISICAL_PROFILE") == "" {
+		var matches []cliProfile
+		activeMatches := false
+		for _, p := range ps {
+			if sameInstance(p.Domain, domain) {
+				matches = append(matches, p)
+				activeMatches = activeMatches || p.Name == c.active()
+			}
+		}
+		if !activeMatches && len(matches) == 1 {
+			profile = matches[0].Name
+		}
+	}
+	name := profile
+	if name == "" {
+		name = os.Getenv("INFISICAL_PROFILE")
+	}
+	if name == "" {
+		name = c.active()
+	}
+	for _, p := range ps {
+		if p.Name == name && p.Domain != "" && sameInstance(p.Domain, domain) {
+			domain = apiURL(p.Domain)
+		}
+	}
+	return profile, domain
+}
+
+// diagnose explains a failed `infisical user get token`. CLI v0.45.21
+// reports any session problem, including a profile logged in to another
+// instance, as "invalid token format".
+func (c cliConfig) diagnose(cfgErr error, profile, domain string) string {
+	host := strings.TrimSuffix(strings.TrimRight(domain, "/"), "/api")
+	login := "infisical login"
+	if host != "" {
+		login += " --domain " + host
+	}
+	if cfgErr != nil {
+		if errors.Is(cfgErr, os.ErrNotExist) {
+			return "The Infisical CLI is not logged in. Run: " + login
+		}
+		return ""
+	}
+	ps := c.profiles()
+	if len(ps) == 0 {
+		return "The Infisical CLI is not logged in. Run: " + login
+	}
+	var here, elsewhere []string
+	for _, p := range ps {
+		d := p.Domain
+		if d == "" {
+			d = "https://app.infisical.com"
+		}
+		if host == "" || sameInstance(d, host) {
+			here = append(here, p.Name)
+		} else {
+			elsewhere = append(elsewhere, fmt.Sprintf("%q (%s)", p.Name, strings.TrimSuffix(strings.TrimRight(d, "/"), "/api")))
+		}
+	}
+	if len(here) == 0 {
+		return fmt.Sprintf("The Infisical CLI has no login for %s; its profiles are for %s. Run: %s --profile <new-name>", host, strings.Join(elsewhere, ", "), login)
+	}
+	if profile != "" && !contains(here, profile) {
+		return fmt.Sprintf("CLI profile %q is not logged in to %s; profiles that are: %s. Set auth.profile to one of them, or run: %s --profile %s", profile, host, strings.Join(here, ", "), login, profile)
+	}
+	return fmt.Sprintf("The CLI session for %s may have expired or been revoked. Run: %s", host, login)
+}
+
+func firstLine(s string) string {
+	s, _, _ = strings.Cut(s, "\n")
+	return s
+}
+
+// apiURL appends /api the way the Infisical CLI does.
+func apiURL(domain string) string {
+	d := strings.TrimRight(domain, "/")
+	if d == "" || strings.HasSuffix(d, "/api") {
+		return d
+	}
+	return d + "/api"
+}
+
+// sameInstance compares two Infisical URLs, ignoring case, default ports,
+// trailing slashes and the /api suffix.
+func sameInstance(a, b string) bool {
+	norm := func(raw string) string {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || u.Host == "" {
+			return strings.ToLower(raw)
+		}
+		host, port := strings.ToLower(u.Hostname()), u.Port()
+		scheme := strings.ToLower(u.Scheme)
+		if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+			port = ""
+		}
+		if port != "" {
+			host += ":" + port
+		}
+		path := strings.TrimSuffix(strings.TrimRight(u.Path, "/"), "/api")
+		return scheme + "://" + host + strings.TrimRight(path, "/")
+	}
+	return a != "" && b != "" && norm(a) == norm(b)
 }
 
 type jwtClaims struct {

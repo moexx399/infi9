@@ -49,6 +49,8 @@ type Auth struct {
 	ClientID         string `yaml:"clientId,omitempty"`
 	OrganizationSlug string `yaml:"organizationSlug,omitempty"`
 	CLIPath          string `yaml:"cliPath,omitempty"`
+	// Profile is the Infisical CLI login profile (infisical-cli).
+	Profile string `yaml:"profile,omitempty"`
 	// IdentityID is the machine identity for oidc-auth.
 	IdentityID string `yaml:"identityId,omitempty"`
 	// JWTFile and JWTCommand say where oidc-auth gets the OIDC provider's

@@ -1,0 +1,3 @@
+kind: Added
+body: auth.profile (ctx add --cli-profile) picks the Infisical CLI login profile for infisical-cli contexts.
+time: 2026-12-14T11:19:23.243041185-06:00

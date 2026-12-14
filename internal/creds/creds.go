@@ -142,7 +142,7 @@ func Authenticator(c config.Context) (infisical.Authenticator, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &infisical.CLIToken{Command: c.Auth.CLIPath, Domain: host + "/api"}, nil
+		return &infisical.CLIToken{Command: c.Auth.CLIPath, Domain: host + "/api", Profile: c.Auth.Profile}, nil
 	}
 	return nil, fmt.Errorf("context %q: unknown auth method %q", c.Name, c.Auth.Method)
 }

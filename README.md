@@ -116,11 +116,22 @@ infi9
 | `universal-auth` | client ID + client secret | `clientId` in the config; secret from `INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET` or the OS keyring (`infi9 login`) |
 | `oidc-auth`      | machine identity ID + a JWT from your OIDC provider | `identityId` in the config (or `INFISICAL_MACHINE_IDENTITY_ID`); JWT from `jwtFile` or `jwtCommand`, else `INFISICAL_JWT`, else the OS keyring (`infi9 login`) |
 | `token`          | access token (Token Auth identity or user JWT) | `INFISICAL_TOKEN` or the OS keyring (`infi9 login`) |
-| `infisical-cli`  | your user session | runs `infisical user get token --plain` (log in with `infisical login` first) |
+| `infisical-cli`  | your user session | runs `infisical user get token --plain` (log in with `infisical login --domain <host>` first) |
 
 Environment variables win over the keyring. Universal Auth tokens are renewed
 by logging in again before they expire, and on a rejected token infi9 logs
 in again once before reporting an error.
+
+### Infisical CLI session
+
+`infisical-cli` contexts reuse `infisical login`. The CLI (v0.45.21+) only
+hands out a session to the instance that profile logged in to, so log in to
+the context's host: `infisical login --domain https://infisical.example.com`.
+With several CLI profiles (`infisical login --profile NAME`), infi9 picks the
+one logged in to the context's host when the CLI's default profile is for
+another instance; `auth.profile` (`--cli-profile`) or `INFISICAL_PROFILE`
+chooses one explicitly. When the CLI refuses, infi9 says which instances your
+profiles belong to; the CLI itself only prints "invalid token format".
 
 ### OIDC Auth
 
@@ -404,6 +415,7 @@ contexts:
     host: us
     auth:
       method: infisical-cli
+      profile: work                         # optional: Infisical CLI login profile
   - name: cluster
     host: https://infisical.example.com
     auth:
