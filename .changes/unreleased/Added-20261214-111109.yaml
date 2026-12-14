@@ -1,3 +1,0 @@
-kind: Added
-body: 'OIDC Auth contexts (auth.method: oidc-auth): log a machine identity in with a JWT from Kubernetes, GitHub Actions, GitLab CI or any OIDC provider, read from auth.jwtFile or auth.jwtCommand on every login (or INFISICAL_JWT / the OS keyring). INFISICAL_MACHINE_IDENTITY_ID plus INFISICAL_JWT also work with no config.'
-time: 2026-12-14T11:11:09.713350347-06:00
