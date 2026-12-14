@@ -291,7 +291,8 @@ func (c *Client) Whoami(ctx context.Context) (Identity, error) {
 	return id, nil
 }
 
-// ListProjects implements API. Only secret-manager projects are returned.
+// ListProjects implements API. Only project types infi9 has views for are
+// returned (secret manager, certificate manager and PAM).
 func (c *Client) ListProjects(ctx context.Context) ([]Project, error) {
 	var all []Project
 	for {
@@ -318,7 +319,7 @@ func (c *Client) ListProjects(ctx context.Context) ([]Project, error) {
 	out := all[:0]
 	for _, p := range all {
 		p.fixID()
-		if p.Type == "" || p.Type == "secret-manager" {
+		if SupportedProjectType(p.Type) {
 			out = append(out, p)
 		}
 	}

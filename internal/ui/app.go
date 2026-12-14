@@ -464,6 +464,13 @@ var commands = []struct {
 	{[]string{"sec", "secret", "secrets", "s"}, "Secrets; `:sec [ENV:]/PATH` jumps"},
 	{[]string{"imp", "imports"}, "Secret imports at the current path"},
 	{[]string{"tag", "tags"}, "Project tags"},
+	{[]string{"cert", "certs", "certificates"}, "Certificates (Certificate Manager)"},
+	{[]string{"ca", "cas"}, "Certificate authorities"},
+	{[]string{"profile", "profiles", "prof"}, "Certificate profiles"},
+	{[]string{"alert", "alerts"}, "Certificate alerts"},
+	{[]string{"pam", "acct", "accounts"}, "PAM accounts"},
+	{[]string{"pf", "pamfolders"}, "PAM folders"},
+	{[]string{"session", "sessions", "ss"}, "PAM sessions"},
 	{[]string{"help", "h"}, "Key bindings"},
 	{[]string{"q", "quit", "q!", "exit"}, "Quit"},
 }
@@ -509,6 +516,20 @@ func (a *App) runCommand(line string) {
 		pv := newProjectsView(a, arg)
 		pv.open = arg
 		a.resetStack(pv)
+	case is("cert", "certs", "certificates"):
+		a.withProjectOfType(infisical.ProjectCertManager, func(p infisical.Project) { a.resetStack(a.typedChain(p, nil)...) })
+	case is("ca", "cas"):
+		a.withProjectOfType(infisical.ProjectCertManager, func(p infisical.Project) { a.resetStack(a.typedChain(p, newCAsView(a, p))...) })
+	case is("profile", "profiles", "prof"):
+		a.withProjectOfType(infisical.ProjectCertManager, func(p infisical.Project) { a.resetStack(a.typedChain(p, newProfilesView(a, p))...) })
+	case is("alert", "alerts"):
+		a.withProjectOfType(infisical.ProjectCertManager, func(p infisical.Project) { a.resetStack(a.typedChain(p, newAlertsView(a, p))...) })
+	case is("pam", "acct", "accounts"):
+		a.withProjectOfType(infisical.ProjectPAM, func(p infisical.Project) { a.resetStack(a.typedChain(p, nil)...) })
+	case is("pf", "pamfolders"):
+		a.withProjectOfType(infisical.ProjectPAM, func(p infisical.Project) { a.resetStack(a.typedChain(p, newPamFoldersView(a, p))...) })
+	case is("session", "sessions", "ss"):
+		a.withProjectOfType(infisical.ProjectPAM, func(p infisical.Project) { a.resetStack(a.typedChain(p, newPamSessionsView(a, p, ""))...) })
 	case is("tag", "tags"):
 		if a.needProject() {
 			a.resetStack(a.chain(a.env != "", newTagsView(a, *a.project))...)
@@ -563,10 +584,59 @@ func (a *App) chain(withEnv bool, leaf view) []view {
 	return append(vs, leaf)
 }
 
+// needProject checks that a secret project is selected (for :env, :sec,
+// :imp and :tag).
 func (a *App) needProject() bool {
 	if a.project == nil {
 		a.flash(colWarn, "no project selected: pick one with :proj")
 		return false
 	}
+	if !isSecretProject(*a.project) {
+		a.flash(colWarn, fmt.Sprintf("%s is a %s project; pick a secrets project with :proj", a.project.Name, typeLabel(a.project.Type)))
+		return false
+	}
 	return true
+}
+
+// typedChain builds projects > project home [> leaf] for certificate and
+// PAM projects, so esc walks back up.
+func (a *App) typedChain(p infisical.Project, leaf view) []view {
+	a.project = &p
+	vs := []view{newProjectsView(a, p.ID), projectHome(a, p)}
+	if leaf != nil {
+		vs = append(vs, leaf)
+	}
+	return vs
+}
+
+// withProjectOfType runs f with the current project if it has type typ,
+// otherwise with the first visible project of that type.
+func (a *App) withProjectOfType(typ string, f func(infisical.Project)) {
+	if a.project != nil && a.project.Type == typ {
+		f(*a.project)
+		return
+	}
+	var found *infisical.Project
+	a.load(func(ctx context.Context, api infisical.API) (func(), error) {
+		ps, err := api.ListProjects(ctx)
+		if err != nil {
+			return nil, err
+		}
+		sort.Slice(ps, func(i, j int) bool { return strings.ToLower(ps[i].Name) < strings.ToLower(ps[j].Name) })
+		for _, p := range ps {
+			if p.Type == typ {
+				found = &p
+				break
+			}
+		}
+		return nil, nil
+	}, func(err error) {
+		switch {
+		case err != nil:
+		case found == nil:
+			a.flash(colWarn, fmt.Sprintf("no %s project is visible to this identity", typeLabel(typ)))
+		default:
+			f(*found)
+		}
+	})
 }

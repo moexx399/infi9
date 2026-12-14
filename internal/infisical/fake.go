@@ -18,6 +18,10 @@ type Fake struct {
 	// Tree maps projectID -> env slug -> path -> node.
 	Tree map[string]map[string]map[string]*FakeNode
 	Tags map[string][]Tag
+	// Certs maps projectID -> Certificate Manager data.
+	Certs map[string]*FakeCertProject
+	// PAM is the organization's PAM data; nil means no access.
+	PAM *FakePAM
 	// Err, when set, is returned by every call (for error-path tests).
 	Err error
 	// Calls counts calls per method name.
@@ -239,5 +243,6 @@ func NewDemo() *Fake {
 			f.Tree[p.ID][e.Slug] = map[string]*FakeNode{"/": root, "/backend": backend, "/backend/oauth": oauth, "/workers": workers}
 		}
 	}
+	f.addDemoCertsAndPAM(now)
 	return f
 }

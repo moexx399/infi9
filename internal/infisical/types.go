@@ -1,7 +1,9 @@
 // Package infisical is a small, read-only client for the Infisical REST API.
 //
-// It only implements the GET endpoints infi9 needs. It deliberately has no
-// methods that create, update or delete anything.
+// It implements the GET endpoints infi9 needs, plus the certificate search
+// endpoint (a POST that only reads). It deliberately has no methods that
+// create, update or delete anything, and none that read private keys or PAM
+// credentials.
 package infisical
 
 import (
@@ -25,6 +27,20 @@ type API interface {
 	GetSecret(ctx context.Context, projectID, env, path, name string) (Secret, error)
 	ListImports(ctx context.Context, projectID, env, path string) ([]Import, error)
 	ListTags(ctx context.Context, projectID string) ([]Tag, error)
+
+	// Certificate Manager projects.
+	ListCertificates(ctx context.Context, projectID string) ([]Certificate, error)
+	GetCertificate(ctx context.Context, projectID, id string) (Certificate, error)
+	GetCertificatePEM(ctx context.Context, projectID, id string) (CertificatePEM, error)
+	ListCAs(ctx context.Context, projectID string) ([]CA, error)
+	ListCertProfiles(ctx context.Context, projectID string) ([]CertProfile, error)
+	ListCertAlerts(ctx context.Context, projectID string) ([]CertAlert, error)
+
+	// Privileged Access Manager. The server scopes these to the org's PAM
+	// project; only call them once the user has opened that project.
+	ListPamFolders(ctx context.Context) ([]PamFolder, error)
+	ListPamAccounts(ctx context.Context, folderID string) ([]PamAccount, error)
+	ListPamSessions(ctx context.Context) ([]PamSession, error)
 	// Host is the base URL of the Infisical instance, without /api.
 	Host() string
 	// Latency is the duration of the most recent API request.

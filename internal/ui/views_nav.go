@@ -26,10 +26,10 @@ type projectsView struct {
 // Set open to drill into a project once loaded.
 func newProjectsView(a *App, sel string) *projectsView {
 	v := &projectsView{tableView: newTableView(a, "projects", "Projects"), sel: sel}
-	v.t.setColumns(column{name: "NAME"}, column{name: "SLUG"}, column{name: "ENVS", right: true},
+	v.t.setColumns(column{name: "NAME"}, column{name: "TYPE"}, column{name: "SLUG"}, column{name: "ENVS", right: true},
 		column{name: "DESCRIPTION", expand: 1, max: 50}, column{name: "ID"}, column{name: "AGE", right: true})
 	v.acts = []action{
-		keyAct(tcell.KeyEnter, "enter", "Environments", v.enter),
+		keyAct(tcell.KeyEnter, "enter", "Open", v.enter),
 		runeAct('t', "Tags", v.tags),
 	}
 	v.fetch = func(ctx context.Context, api infisical.API) (func(), error) {
@@ -45,13 +45,24 @@ func newProjectsView(a *App, sel string) *projectsView {
 }
 
 func (v *projectsView) apply(ps []infisical.Project) {
-	sort.Slice(ps, func(i, j int) bool { return strings.ToLower(ps[i].Name) < strings.ToLower(ps[j].Name) })
+	// Secret projects first, then certificates, then PAM; by name within.
+	rank := map[string]int{infisical.ProjectCertManager: 1, infisical.ProjectPAM: 2}
+	sort.Slice(ps, func(i, j int) bool {
+		if rank[ps[i].Type] != rank[ps[j].Type] {
+			return rank[ps[i].Type] < rank[ps[j].Type]
+		}
+		return strings.ToLower(ps[i].Name) < strings.ToLower(ps[j].Name)
+	})
 	v.projects = map[string]infisical.Project{}
 	rows := make([]row, 0, len(ps))
 	for _, p := range ps {
 		v.projects[p.ID] = p
+		envs := "-"
+		if isSecretProject(p) {
+			envs = strconv.Itoa(len(p.Environments))
+		}
 		rows = append(rows, row{key: p.ID, cells: []string{
-			p.Name, p.Slug, strconv.Itoa(len(p.Environments)), oneLine(p.Description, 0), p.ID, age(p.UpdatedAt),
+			p.Name, typeLabel(p.Type), p.Slug, envs, oneLine(p.Description, 0), p.ID, age(p.UpdatedAt),
 		}})
 	}
 	v.t.setRows(rows)
@@ -86,10 +97,30 @@ func (v *projectsView) afterLoaded() {
 		v.a.flash(colWarn, fmt.Sprintf("project %q not found (or not visible to this identity)", ref))
 		return
 	}
+	v.a.project = &p
+	if !isSecretProject(p) {
+		v.a.push(projectHome(v.a, p))
+		return
+	}
 	ev := newEnvsView(v.a, p, v.openEnv)
 	ev.open, ev.openPath = v.openEnv, v.openPath
-	v.a.project = &p
 	v.a.push(ev)
+}
+
+func isSecretProject(p infisical.Project) bool {
+	return p.Type == "" || p.Type == infisical.ProjectSecretManager
+}
+
+// projectHome is the first view of a project: environments, certificates
+// or PAM accounts depending on its type.
+func projectHome(a *App, p infisical.Project) view {
+	switch p.Type {
+	case infisical.ProjectCertManager:
+		return newCertsView(a, p, "", "", "")
+	case infisical.ProjectPAM:
+		return newPamAccountsView(a, p, "", "")
+	}
+	return newEnvsView(a, p, "")
 }
 
 func (v *projectsView) current() (infisical.Project, bool) {
@@ -104,12 +135,16 @@ func (v *projectsView) current() (infisical.Project, bool) {
 func (v *projectsView) enter() {
 	if p, ok := v.current(); ok {
 		v.a.project = &p
-		v.a.push(newEnvsView(v.a, p, ""))
+		v.a.push(projectHome(v.a, p))
 	}
 }
 
 func (v *projectsView) tags() {
 	if p, ok := v.current(); ok {
+		if !isSecretProject(p) {
+			v.a.flash(colWarn, "tags belong to secret projects")
+			return
+		}
 		v.a.project = &p
 		v.a.push(newTagsView(v.a, p))
 	}

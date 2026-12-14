@@ -84,6 +84,9 @@ func (h *header) update() {
 	proj := "n/a"
 	if a.project != nil {
 		proj = esc(oneLine(a.project.Name, 24))
+		if !isSecretProject(*a.project) {
+			proj += tag(colDim) + " (" + typeLabel(a.project.Type) + ")"
+		}
 		if a.env != "" {
 			proj += tag(colTitleScope) + " / " + esc(a.env)
 		}
@@ -246,8 +249,15 @@ func (p *prompt) complete(text string) []string {
 	fields := strings.Fields(text)
 	var out []string
 	if len(fields) == 1 && !strings.HasSuffix(text, " ") {
+		word := strings.ToLower(fields[0])
 		for _, n := range commandNames() {
-			if strings.HasPrefix(n, strings.ToLower(fields[0])) && n != fields[0] {
+			if n == word {
+				// An exact command: Enter must run it, not a longer suggestion.
+				return nil
+			}
+		}
+		for _, n := range commandNames() {
+			if strings.HasPrefix(n, word) {
 				out = append(out, n)
 			}
 		}
@@ -271,7 +281,12 @@ func (p *prompt) complete(text string) []string {
 		}
 	}
 	for _, c := range cands {
-		if strings.HasPrefix(c, arg) && c != arg {
+		if c == arg {
+			return nil // exact match: let Enter run it
+		}
+	}
+	for _, c := range cands {
+		if strings.HasPrefix(c, arg) {
 			out = append(out, fields[0]+" "+c)
 		}
 	}

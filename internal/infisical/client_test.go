@@ -187,19 +187,19 @@ func TestListProjectsPagesAndFiltersTypes(t *testing.T) {
 		var ps []map[string]any
 		switch off {
 		case "":
-			ps = []map[string]any{{"id": "1", "name": "a", "type": "secret-manager"}, {"id": "2", "name": "pki", "type": "cert-manager"}}
+			ps = []map[string]any{{"id": "1", "name": "a", "type": "secret-manager"}, {"id": "2", "name": "keys", "type": "kms"}}
 		case "2":
-			ps = []map[string]any{{"id": "3", "name": "c", "type": "secret-manager"}}
+			ps = []map[string]any{{"id": "3", "name": "c", "type": "cert-manager"}, {"id": "4", "name": "p", "type": "pam"}}
 		default:
 			t.Errorf("unexpected offset %q", off)
 		}
-		writeJSON(w, 200, map[string]any{"projects": ps, "totalCount": 3})
+		writeJSON(w, 200, map[string]any{"projects": ps, "totalCount": 4})
 	}), nil)
 	ps, err := c.ListProjects(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ps) != 2 || ps[0].ID != "1" || ps[1].ID != "3" {
+	if len(ps) != 3 || ps[0].ID != "1" || ps[1].ID != "3" || ps[2].ID != "4" {
 		t.Fatalf("projects = %+v", ps)
 	}
 }

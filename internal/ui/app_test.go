@@ -264,3 +264,12 @@ func TestImportsView(t *testing.T) {
 	h.key(tcell.KeyEnter)
 	h.waitFor("Secrets(staging:/)")
 }
+
+func TestExactCommandIsNotReplacedByCompletion(t *testing.T) {
+	h := start(t, infisical.NewDemo(), nil)
+	h.waitFor("api-gateway")
+	h.typ(":")
+	h.typ("pam") // "pamfolders" is a longer command with the same prefix
+	h.key(tcell.KeyEnter)
+	h.waitFor("Accounts(all folders)")
+}

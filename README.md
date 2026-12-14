@@ -2,7 +2,7 @@
   <h1>infi9</h1>
 
   <p><strong>A k9s-style terminal UI for <a href="https://infisical.com">Infisical</a>.</strong><br>
-  Browse projects, environments, folders and secrets on Infisical Cloud or a
+  Browse secrets, certificates and privileged access on Infisical Cloud or a
   self-hosted instance without leaving the terminal.</p>
 
   <p>
@@ -16,8 +16,13 @@
 
 ## Highlights
 
+- **Three project types.** Secrets Management (environments, folders,
+  secrets), Certificate Manager (certificates, CAs, profiles, alerts) and
+  Privileged Access Manager (accounts, folders, sessions).
 - **Read-only.** infi9's API client contains no create, update or delete
-  calls at all.
+  calls at all, and no call that reads certificate private keys or PAM
+  credentials. The one POST it sends is Infisical's certificate search,
+  which only reads.
 - **Values stay hidden.** Listing never asks Infisical for values
   (`viewSecretValue=false`). A value is fetched only when you reveal (`x`),
   copy (`c`), compare or export it, and it is shown masked until then.
@@ -26,6 +31,8 @@
 - **k9s muscle memory.** `:` commands, `/` regex filter, `esc` back,
   breadcrumbs, a header with context info and key hints, `1`-`9` to switch
   environment while staying on the same path.
+- **Expiry at a glance.** Certificates sort by expiry; expired and revoked
+  rows are red, rows inside 30 days (or the renew-before window) orange.
 - **Compare across environments.** `ctrl-e` shows a key in every
   environment, grouped by value (`value A`, `value B`, `missing`) without
   displaying the values.
@@ -98,13 +105,15 @@ infi9 login [NAME] | logout [NAME]
 | `:sec [ENV:]/PATH` | jump straight to a folder, e.g. `:sec prod:/backend` |
 | `:imp` | secret imports at the current path |
 | `:tag` | project tags |
+| `:cert`, `:ca`, `:profile`, `:alert` | Certificate Manager views (current or first certificate project) |
+| `:pam`, `:pf`, `:sessions` | PAM accounts, folders, sessions |
 | `:help`, `:q` | help, quit |
 
 ### Keys
 
 | Key | |
 |---|---|
-| `enter` | drill in (project → environments → folders/secrets → describe) |
+| `enter` | drill in (project → environments → folders/secrets → describe; certificate and PAM projects open on certificates / accounts) |
 | `esc` | clear the filter, or go back |
 | `/` | filter rows (regex, case-insensitive, `!` to invert) |
 | `x` | reveal/hide a value (fetched on demand) |
@@ -118,6 +127,29 @@ infi9 login [NAME] | logout [NAME]
 | `ctrl-r` | reload |
 | `?` | help |
 | `ctrl-c` | quit |
+
+Certificate Manager projects:
+
+| Key | |
+|---|---|
+| `enter`, `d` | describe: subject, SANs, key and extended key usages, fingerprints, renewal |
+| `p` | describe including the certificate PEM and chain (public data only) |
+| `c` | copy the PEM + chain |
+| `a` / `o` / `l` | CAs / profiles / alerts; `enter` on a CA or profile lists its certificates |
+
+PAM projects:
+
+| Key | |
+|---|---|
+| `enter`, `d` | describe an account: launch readiness, health checks, approval/MFA/reason/device guards |
+| `f` | folders; `enter` lists a folder's accounts |
+| `s` / `S` | all sessions / the selected account's sessions; `enter` describes one |
+
+PAM in Infisical is a single project per organization that the server
+creates the first time anyone calls a PAM endpoint. infi9 only calls those
+endpoints after you open an existing PAM project, so browsing never
+creates one. PAM's API is not in Infisical's published API reference; infi9
+follows the routes the Infisical web app uses.
 
 Copying uses the system clipboard when available, otherwise the terminal's
 OSC 52 sequence (which works over SSH in most terminals).
@@ -158,6 +190,8 @@ No credentials are written to this file.
 |---|---|
 | ![Projects](docs/projects.png) | ![Compare](docs/compare.png) |
 | ![Describe](docs/describe.png) | ![Revealed](docs/revealed.png) |
+| ![Certificates](docs/certificates.png) | ![Certificate describe](docs/certificate-describe.png) |
+| ![PAM accounts](docs/pam-accounts.png) | ![PAM sessions](docs/pam-sessions.png) |
 
 ## License
 

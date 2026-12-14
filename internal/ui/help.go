@@ -54,11 +54,22 @@ func newHelpView(a *App) *helpView {
 	key("-", "Parent folder")
 	key("1-9", "Switch environment, same path")
 
+	section("Certificates view")
+	key("enter/d", "Describe (subject, SANs, usages, fingerprints, renewal)")
+	key("p", "Describe with the certificate PEM and chain")
+	key("c", "Copy the certificate PEM + chain")
+	key("a / o / l", "CAs / profiles / alerts (enter on a CA or profile lists its certificates)")
+
+	section("PAM accounts view")
+	key("enter/d", "Describe (launch readiness, health, approval/MFA/reason guards)")
+	key("f", "Folders (enter lists a folder's accounts)")
+	key("s / S", "All sessions / sessions of the selected account")
+
 	section("Commands")
 	for _, c := range commands {
 		fmt.Fprintf(&b, "  %s%-28s %s%s\n", tag(colMenuKey), tview.Escape(":"+strings.Join(c.names, " :")), tag(colMenuDesc), tview.Escape(c.desc))
 	}
-	fmt.Fprintf(&b, "\n%sinfi9 is read-only: it never creates, changes or deletes anything in Infisical.\n", tag(colDim))
+	fmt.Fprintf(&b, "\n%sinfi9 is read-only: it never creates, changes or deletes anything in Infisical,\nand never reads certificate private keys or PAM credentials.\n", tag(colDim))
 	v.tv.SetText(b.String())
 	return v
 }
