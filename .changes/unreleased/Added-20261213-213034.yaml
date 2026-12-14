@@ -1,0 +1,3 @@
+kind: Added
+body: Dynamic secrets and leases (:dyn, y), KMS projects (keys) and Secret Scanning projects (findings, data sources).
+time: 2026-12-13T21:30:34.112508763-06:00

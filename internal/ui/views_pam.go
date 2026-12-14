@@ -44,6 +44,7 @@ func newPamAccountsView(a *App, p infisical.Project, folderID, folderName string
 		}),
 		runeAct('f', "Folders", func() { a.push(newPamFoldersView(a, v.project)) }),
 		runeAct('S', "Sessions", func() { a.push(newPamSessionsView(a, v.project, "")) }),
+		runeAct('A', "Approvals", func() { a.push(newApprovalsView(a, v.project)) }),
 		runeAct('h', "Account history", func() {
 			if acc, ok := v.current(); ok {
 				a.push(newPamSessionsView(a, v.project, acc.Name))

@@ -44,17 +44,7 @@ var (
 func tag(c tcell.Color) string { return "[" + c.CSS() + "]" }
 
 func init() {
-	tview.Styles.PrimitiveBackgroundColor = colBg
-	tview.Styles.ContrastBackgroundColor = colBg
-	tview.Styles.MoreContrastBackgroundColor = colBg
-	tview.Styles.BorderColor = colBorder
-	tview.Styles.TitleColor = colTitle
-	tview.Styles.GraphicsColor = colBorder
-	tview.Styles.PrimaryTextColor = colFg
-	tview.Styles.SecondaryTextColor = colInfoLabel
-	tview.Styles.TertiaryTextColor = colOK
-	tview.Styles.InverseTextColor = colCursorFg
-	tview.Styles.ContrastSecondaryTextColor = colMenuKey
+	applyBaseStyles()
 	// k9s draws single-line borders whether or not a view has focus.
 	tview.Borders.HorizontalFocus = tview.Borders.Horizontal
 	tview.Borders.VerticalFocus = tview.Borders.Vertical

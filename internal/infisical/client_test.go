@@ -187,7 +187,7 @@ func TestListProjectsPagesAndFiltersTypes(t *testing.T) {
 		var ps []map[string]any
 		switch off {
 		case "":
-			ps = []map[string]any{{"id": "1", "name": "a", "type": "secret-manager"}, {"id": "2", "name": "keys", "type": "kms"}}
+			ps = []map[string]any{{"id": "1", "name": "a", "type": "secret-manager"}, {"id": "2", "name": "agents", "type": "agent-vault"}}
 		case "2":
 			ps = []map[string]any{{"id": "3", "name": "c", "type": "cert-manager"}, {"id": "4", "name": "p", "type": "pam"}}
 		default:

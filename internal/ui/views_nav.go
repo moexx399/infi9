@@ -31,6 +31,11 @@ func newProjectsView(a *App, sel string) *projectsView {
 	v.acts = []action{
 		keyAct(tcell.KeyEnter, "enter", "Open", v.enter),
 		runeAct('t', "Tags", v.tags),
+		runeAct('m', "Access", func() {
+			if p, ok := v.current(); ok {
+				a.push(newMembersView(a, p))
+			}
+		}),
 	}
 	v.fetch = func(ctx context.Context, api infisical.API) (func(), error) {
 		ps, err := api.ListProjects(ctx)
@@ -119,6 +124,10 @@ func projectHome(a *App, p infisical.Project) view {
 		return newCertsView(a, p, certFilter{})
 	case infisical.ProjectPAM:
 		return newPamAccountsView(a, p, "", "")
+	case infisical.ProjectKMS:
+		return newKMSKeysView(a, p)
+	case infisical.ProjectSecretScanning:
+		return newFindingsView(a, p)
 	}
 	return newEnvsView(a, p, "")
 }

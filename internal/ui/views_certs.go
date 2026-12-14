@@ -20,6 +20,10 @@ func typeLabel(t string) string {
 		return "certificates"
 	case infisical.ProjectPAM:
 		return "pam"
+	case infisical.ProjectKMS:
+		return "kms"
+	case infisical.ProjectSecretScanning:
+		return "scanning"
 	default:
 		return "secrets"
 	}

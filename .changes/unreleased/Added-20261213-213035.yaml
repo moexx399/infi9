@@ -1,0 +1,3 @@
+kind: Added
+body: 'PAM approvals (:approvals, A): approve or reject access requests waiting for you, with a comment. This is infi9''s only write; --readonly or readOnly: true disables it.'
+time: 2026-12-13T21:30:35.603730974-06:00

@@ -11,9 +11,12 @@ TUI tests drive the app through `tcell.SimulationScreen` against
 `infisical.Fake`. Set `INFI9_SNAPSHOT_DIR=/some/dir` to have them write HTML
 snapshots of the screen (used for the README screenshots).
 
-infi9 is read-only by design: `internal/infisical` must not gain methods that
-create, update or delete anything without a deliberate decision to change
-that.
+infi9 is read-only by design. `internal/infisical.API` must only read; the
+single state-changing call (approving/rejecting a PAM access request) lives
+on the separate `Writer` interface, never retries, always asks the user
+first and is disabled by read-only mode. Adding another write needs a
+deliberate decision. Never add calls that read private keys, KMS key
+material, PAM credentials or dynamic secret lease credentials.
 
 ## Changelog
 

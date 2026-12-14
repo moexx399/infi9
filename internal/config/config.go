@@ -66,7 +66,28 @@ type Context struct {
 	Path        string `yaml:"path,omitempty"`
 	// Danger marks production contexts: the header turns red.
 	Danger bool `yaml:"danger,omitempty"`
-	TLS    TLS  `yaml:"tls,omitempty"`
+	// ReadOnly disables infi9's only write (approving PAM requests).
+	ReadOnly bool `yaml:"readOnly,omitempty"`
+	TLS      TLS  `yaml:"tls,omitempty"`
+}
+
+// Hotkey runs a command-bar line on a key press (k9s hotkeys).
+type Hotkey struct {
+	Key         string `yaml:"key"`
+	Command     string `yaml:"command"`
+	Description string `yaml:"description,omitempty"`
+}
+
+// Plugin runs an external command for the selection (k9s plugins).
+type Plugin struct {
+	Name        string   `yaml:"name"`
+	Key         string   `yaml:"key"`
+	Scopes      []string `yaml:"scopes,omitempty"`
+	Command     string   `yaml:"command"`
+	Args        []string `yaml:"args,omitempty"`
+	Background  bool     `yaml:"background,omitempty"`
+	Confirm     bool     `yaml:"confirm,omitempty"`
+	Description string   `yaml:"description,omitempty"`
 }
 
 // Config is the whole config file.
@@ -76,8 +97,15 @@ type Config struct {
 	RefreshInterval Duration `yaml:"refreshInterval,omitempty"`
 	// ClipboardClearAfter clears a copied value from the system clipboard
 	// after this long, if it is still there; 0 disables it.
-	ClipboardClearAfter Duration  `yaml:"clipboardClearAfter,omitempty"`
-	Contexts            []Context `yaml:"contexts"`
+	ClipboardClearAfter Duration `yaml:"clipboardClearAfter,omitempty"`
+	// ReadOnly applies to every context.
+	ReadOnly bool `yaml:"readOnly,omitempty"`
+	// Skin is a built-in palette; Colors overrides single slots.
+	Skin     string            `yaml:"skin,omitempty"`
+	Colors   map[string]string `yaml:"colors,omitempty"`
+	Hotkeys  []Hotkey          `yaml:"hotkeys,omitempty"`
+	Plugins  []Plugin          `yaml:"plugins,omitempty"`
+	Contexts []Context         `yaml:"contexts"`
 
 	path string
 }

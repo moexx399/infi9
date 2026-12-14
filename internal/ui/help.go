@@ -63,9 +63,36 @@ func newHelpView(a *App) *helpView {
 
 	section("PAM accounts view")
 	key("enter/d", "Describe (launch readiness, health, approval/MFA/reason guards)")
+	key("A", "Access requests waiting for your approval")
 	key("s", "Start a session (runs `infisical pam access`; infi9 resumes when it ends)")
 	key("f", "Folders (enter lists a folder's accounts)")
 	key("S / h", "All sessions / the selected account's session history")
+
+	key("D / y", "Diff this folder across environments / dynamic secrets here")
+
+	section("Operations")
+	key(":find RE", "Find keys in every project and environment (no values read)")
+	key(":diff", "Folder diff across environments; v compares values (hashed, then discarded)")
+	key(":expiry", "Certificates, CAs, client secrets and PAM grants expiring (w cycles 7/30/90/365d)")
+	key(":syncs :rot", "Secret/certificate sync health and secret rotations, failures first")
+	key(":audit", "Audit log, last 7 days (p toggles project/org, n loads more)")
+	key(":access", "Users, groups and identities in the project (m on a project); r roles")
+	key(":identities", "Machine identities; enter shows universal-auth client secrets")
+	key(":pulse", "One-screen health overview")
+
+	section("PAM approvals")
+	key("A / :approvals", "Requests waiting for you; a approves, r rejects (asks for a comment)")
+	key("", "This is infi9's only write. --readonly or readOnly: true disables it.")
+
+	if len(a.plugins) > 0 || len(a.hotkeys) > 0 {
+		section("Your hotkeys and plugins")
+		for _, hk := range a.hotkeys {
+			key(hk.spec.label(), ":"+hk.Command+"  "+hk.Description)
+		}
+		for _, p := range a.plugins {
+			key(p.spec.label(), p.Name+" ("+strings.Join(p.Scopes, ",")+")")
+		}
+	}
 
 	section("Commands")
 	for _, c := range commands {

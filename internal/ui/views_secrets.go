@@ -22,12 +22,14 @@ type revealed struct {
 // fetched one at a time, only when the user reveals or copies them.
 type secretsView struct {
 	*tableView
-	project  infisical.Project
-	env      string
-	path     string
-	folders  []infisical.Folder
-	secrets  map[string]infisical.Secret
-	revealed map[string]revealed
+	project infisical.Project
+	env     string
+	path    string
+	folders []infisical.Folder
+	// selectAfterLoad puts the cursor on this key once loaded (find).
+	selectAfterLoad string
+	secrets         map[string]infisical.Secret
+	revealed        map[string]revealed
 }
 
 const folderPrefix = "folder:"
@@ -52,6 +54,8 @@ func newSecretsView(a *App, p infisical.Project, env, path string) *secretsView 
 		runeAct('i', "Imports", func() { a.push(newImportsView(a, v.project, v.env, v.path)) }),
 		runeAct('E', "Export", v.export),
 		runeAct('-', "Parent folder", v.parent),
+		runeAct('D', "Diff envs", func() { a.push(newEnvDiffView(a, v.project, v.path)) }),
+		runeAct('y', "Dynamic secrets", func() { a.push(newDynamicView(a, v.project, v.env, v.path)) }),
 	}
 	for i, e := range p.Environments {
 		if i >= 9 {
@@ -70,6 +74,12 @@ func newSecretsView(a *App, p infisical.Project, env, path string) *secretsView 
 		a.setScope(&proj, v.env, v.path)
 	}
 	v.fetch = v.load
+	v.afterLoad = func() {
+		if v.selectAfterLoad != "" {
+			v.t.selectKey(v.selectAfterLoad)
+			v.selectAfterLoad = ""
+		}
+	}
 	return v
 }
 

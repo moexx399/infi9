@@ -42,6 +42,8 @@ TUI flags:
   --path PATH       secret path to open (default /)
   --refresh DUR     auto-refresh interval, e.g. 30s (default: config, off)
   --demo            explore sample data without an Infisical server
+  --readonly        disable approving/rejecting PAM requests (infi9's only write)
+  --skin NAME       color skin: default, dracula, monokai, nord, solarized-dark
   --debug-log FILE  log API requests (method, path, status, timing; never values)
 
 Credentials come from the environment first (INFISICAL_UNIVERSAL_AUTH_CLIENT_ID,
@@ -88,6 +90,8 @@ func runTUI(args []string) error {
 	path := fs.String("path", "", "")
 	refresh := fs.Duration("refresh", -1, "")
 	demo := fs.Bool("demo", false, "")
+	readOnly := fs.Bool("readonly", false, "")
+	skin := fs.String("skin", "", "")
 	debugLog := fs.String("debug-log", "", "")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -110,7 +114,30 @@ func runTUI(args []string) error {
 		logger = slog.New(slog.NewTextHandler(f, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	}
 
+	skinName := cfg.Skin
+	if *skin != "" {
+		skinName = *skin
+	}
+	if err := ui.ApplySkin(skinName, cfg.Colors); err != nil {
+		return fmt.Errorf("%s: %w", cfg.Path(), err)
+	}
+	hotkeys := make([]ui.Hotkey, 0, len(cfg.Hotkeys))
+	for _, h := range cfg.Hotkeys {
+		hotkeys = append(hotkeys, ui.Hotkey{Key: h.Key, Command: h.Command, Description: h.Description})
+	}
+	plugins := make([]ui.Plugin, 0, len(cfg.Plugins))
+	for _, p := range cfg.Plugins {
+		plugins = append(plugins, ui.Plugin{Name: p.Name, Key: p.Key, Scopes: p.Scopes, Command: p.Command, Args: p.Args,
+			Background: p.Background, Confirm: p.Confirm, Description: p.Description})
+	}
+	if err := ui.ValidateExtensions(hotkeys, plugins); err != nil {
+		return fmt.Errorf("%s: %w", cfg.Path(), err)
+	}
+
 	opts := ui.Options{
+		ReadOnly:        *readOnly || cfg.ReadOnly,
+		Hotkeys:         hotkeys,
+		Plugins:         plugins,
 		Version:         version,
 		Project:         *project,
 		Env:             *env,
@@ -278,6 +305,7 @@ func ctxAdd(cfg *config.Config, args []string) error {
 	env := fs.String("env", c.Environment, "")
 	path := fs.String("path", c.Path, "")
 	danger := fs.Bool("danger", c.Danger, "")
+	ro := fs.Bool("readonly", c.ReadOnly, "")
 	ca := fs.String("ca-file", c.TLS.CAFile, "")
 	insecure := fs.Bool("insecure-skip-verify", c.TLS.InsecureSkipVerify, "")
 	if err := fs.Parse(args[1:]); err != nil {
@@ -295,7 +323,7 @@ func ctxAdd(cfg *config.Config, args []string) error {
 	if c.Auth.Method == config.AuthUniversal && c.Auth.ClientID == "" {
 		return errors.New("--client-id is required for universal-auth")
 	}
-	c.Project, c.Environment, c.Path, c.Danger = *project, *env, *path, *danger
+	c.Project, c.Environment, c.Path, c.Danger, c.ReadOnly = *project, *env, *path, *danger, *ro
 	c.TLS = config.TLS{CAFile: *ca, InsecureSkipVerify: *insecure}
 	cfg.Upsert(c)
 	if cfg.CurrentContext == "" {

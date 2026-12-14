@@ -111,6 +111,12 @@ func (a *App) launchPamSession(acc infisical.PamAccount, r pamStartRequest) {
 // runInTerminal suspends the TUI and runs a command attached to the
 // terminal, then waits for Enter so its last output can be read.
 func (a *App) runInTerminal(name string, args []string) error {
+	return a.runInTerminalEnv(name, args, nil)
+}
+
+// runInTerminalEnv is runInTerminal with an explicit environment (nil
+// inherits infi9's).
+func (a *App) runInTerminalEnv(name string, args []string, env []string) error {
 	var runErr error
 	a.tv.Suspend(func() {
 		fmt.Printf("\n[infi9] running: %s %s\n[infi9] Ctrl-C ends the session; infi9 resumes afterwards.\n\n", name, shellJoin(args))
@@ -121,6 +127,7 @@ func (a *App) runInTerminal(name string, args []string) error {
 		defer signal.Stop(sig)
 		cmd := exec.Command(name, args...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		cmd.Env = env
 		runErr = cmd.Run()
 		fmt.Print("\n[infi9] press Enter to return to infi9…")
 		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')

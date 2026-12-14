@@ -92,7 +92,11 @@ func (h *header) update() {
 		}
 	}
 	b.WriteString(line("Project", proj))
-	b.WriteString(line("infi9 Rev", esc(a.opts.Version)))
+	rev := esc(a.opts.Version)
+	if a.readOnly() {
+		rev += tag(colWarn) + " read-only"
+	}
+	b.WriteString(line("infi9 Rev", rev))
 	lat := "n/a"
 	if a.api != nil && a.api.Latency() > 0 {
 		lat = a.api.Latency().Round(1e6).String()
@@ -110,6 +114,9 @@ func (h *header) renderMenu() {
 				acts = append(acts, act)
 			}
 		}
+	}
+	if v := h.a.top(); v != nil {
+		acts = append(acts, h.a.pluginActions(v)...)
 	}
 	acts = append(acts, h.a.globalActions()...)
 	const rows = 6

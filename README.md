@@ -16,16 +16,25 @@
 
 ## Highlights
 
-- **Three project types.** Secrets Management (environments, folders,
-  secrets), Certificate Manager (certificates, applications, CAs, profiles,
-  alerts) and Privileged Access Manager (accounts, folders, sessions).
+- **Every project type.** Secrets Management (environments, folders,
+  secrets, dynamic secrets), Certificate Manager (certificates, applications,
+  CAs, profiles, alerts), Privileged Access Manager (accounts, folders,
+  sessions, approvals), KMS (keys) and Secret Scanning (findings, data
+  sources).
+- **Operations views.** Find a key everywhere, diff a folder across
+  environments, see what expires soon, which syncs and rotations are failing,
+  who has access, the audit log, and a `:pulse` overview.
 - **Start PAM sessions.** `s` on a PAM account hands the terminal to the
   official `infisical pam access` command, like k9s does with `kubectl exec`.
-- **Read-only.** infi9's API client contains no create, update or delete
-  calls at all, and no call that reads certificate private keys or PAM
-  credentials. The one POST it sends is Infisical's certificate search,
-  which only reads. Starting a PAM session is delegated to the Infisical
-  CLI.
+- **Read-only, with one opt-out-able exception.** infi9 never creates,
+  updates or deletes secrets, certificates, keys or accounts, and never reads
+  certificate private keys, KMS key material, PAM credentials or dynamic
+  secret lease credentials. Its only state-changing call is approving or
+  rejecting a PAM access request, which always asks first and is disabled by
+  `--readonly` or `readOnly: true`. Starting a PAM session is delegated to
+  the Infisical CLI.
+- **k9s extras.** Hotkeys, plugins that shell out with the current
+  selection, and color skins.
 - **Values stay hidden.** Listing never asks Infisical for values
   (`viewSecretValue=false`). A value is fetched only when you reveal (`x`),
   copy (`c`), compare or export it, and it is shown masked until then.
@@ -181,6 +190,27 @@ follows the routes the Infisical web app uses.
 Copying uses the system clipboard when available, otherwise the terminal's
 OSC 52 sequence (which works over SSH in most terminals).
 
+## Operations
+
+| Command | |
+|---|---|
+| `:find REGEX` | search key names and paths in every secret project and environment (metadata only) |
+| `:diff` / `D` | compare the current folder (and below) across all environments: which keys are missing where; `v` then compares values by hash and throws them away, `m` hides rows that match |
+| `:expiry` | certificates, CAs, universal-auth client secrets and your PAM grants expiring; `w` cycles 7/30/90/365 days |
+| `:syncs` | secret syncs and certificate syncs in every project, failures first; `enter` shows the full error |
+| `:rot` | secret rotations, failures and overdue first |
+| `:dyn` / `y` | dynamic secrets at the current path; `enter` lists leases (never their credentials) |
+| `:audit` | audit log of the last 7 days for the project (or the org with `p`); `n` loads older events; `enter` shows the event metadata |
+| `:access` / `m` | users, groups and machine identities in a project with their roles (`*` = temporary); `r` roles; `enter` on an identity lists its client secrets |
+| `:identities` | organization machine identities, last login and method; unused for 90 days are dimmed |
+| `:approvals` / `A` | PAM access requests waiting for you: `a` approve, `r` reject (both ask for a comment; `esc` cancels). User logins only; Infisical refuses machine identities |
+| `:keys` | KMS keys (KMS projects open here) |
+| `:findings` | secret scanning findings, unresolved and severe first; `D` data sources (scanning projects open here) |
+| `:pulse` | one screen: projects, expiring certificates, failed syncs and rotations, open findings, active PAM sessions and approvals |
+
+Org-wide views (`:find`, `:syncs`, `:rot`, `:expiry`, `:pulse`) skip
+projects the identity cannot read and say how many were skipped.
+
 ## Configuration
 
 `~/.config/infi9/config.yaml` (or `$INFI9_CONFIG`; `%AppData%\infi9` on
@@ -211,6 +241,38 @@ contexts:
 
 No credentials are written to this file.
 
+### Read-only, hotkeys, plugins and skins
+
+```yaml
+readOnly: true            # disables approving/rejecting PAM requests (also: --readonly, or per context)
+skin: dracula             # default, dracula, monokai, nord, solarized-dark (also: --skin)
+colors:                   # override single slots: logo, border, title, row, ok, warn, error, cursor-bg, ...
+  error: "#ff5555"
+
+hotkeys:                  # run a command-bar line
+  - key: shift-p          # x, shift-x, ctrl-x, alt-x, f1-f12
+    command: pulse
+  - key: f2
+    command: sec prod:/backend
+
+plugins:                  # run a program for the selection, like k9s plugins
+  - name: Edit in vim via CLI
+    key: ctrl-e
+    scopes: [secrets]     # projects, environments, secrets, certificates, pam-accounts, diff, find, syncs, ... or all
+    command: infisical
+    args: [secrets, get, $INFI9_KEY, --env, $INFI9_ENV, --path, $INFI9_PATH, --projectId, $INFI9_PROJECT_ID]
+    confirm: false        # ask before running
+    background: false     # true: don't suspend infi9
+```
+
+Plugins get these variables (in `args` and the environment): `INFI9_CONTEXT`,
+`INFI9_HOST`, `INFI9_PROJECT`, `INFI9_PROJECT_ID`, `INFI9_PROJECT_SLUG`,
+`INFI9_ENV`, `INFI9_PATH`, `INFI9_VIEW`, `INFI9_ROW` (first column) and
+`INFI9_ROW_ID`, plus `INFI9_KEY`/`INFI9_FOLDER` in secrets,
+`INFI9_CERT_ID`/`INFI9_CERT_CN`/`INFI9_CERT_SERIAL` in certificates and
+`INFI9_ACCOUNT`/`INFI9_ACCOUNT_ID` in PAM accounts. Secret values are never
+passed.
+
 ## Screenshots
 
 | | |
@@ -220,6 +282,11 @@ No credentials are written to this file.
 | ![Certificates](docs/certificates.png) | ![Certificate describe](docs/certificate-describe.png) |
 | ![Applications](docs/applications.png) | ![PAM start session](docs/pam-start.png) |
 | ![PAM accounts](docs/pam-accounts.png) | ![PAM sessions](docs/pam-sessions.png) |
+| ![Pulse](docs/pulse.png) | ![Environment diff](docs/diff.png) |
+| ![Expiring](docs/expiry.png) | ![Syncs](docs/syncs.png) |
+| ![Find](docs/find.png) | ![Audit](docs/audit.png) |
+| ![Access](docs/access.png) | ![Approvals](docs/approvals.png) |
+| ![Findings](docs/findings.png) | |
 
 ## License
 

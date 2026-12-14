@@ -1,0 +1,3 @@
+kind: Added
+body: 'Access views: :access (m) lists project users, groups and machine identities with roles, :roles, :identities with last login, and universal-auth client secrets with expiry and usage.'
+time: 2026-12-13T21:30:32.617525598-06:00

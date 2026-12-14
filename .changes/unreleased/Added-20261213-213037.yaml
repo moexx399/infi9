@@ -1,0 +1,3 @@
+kind: Added
+body: k9s-style hotkeys, plugins (run a program with the selection in INFI9_* variables) and color skins (default, dracula, monokai, nord, solarized-dark; per-slot overrides).
+time: 2026-12-13T21:30:37.115768387-06:00

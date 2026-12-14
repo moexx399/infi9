@@ -35,6 +35,10 @@ type Options struct {
 	// Exec runs an external command (the Infisical CLI) with the terminal.
 	// Nil suspends the TUI and runs it for real; tests substitute a fake.
 	Exec func(name string, args []string) error
+	// ReadOnly disables approving or rejecting PAM requests everywhere.
+	ReadOnly bool
+	Hotkeys  []Hotkey
+	Plugins  []Plugin
 }
 
 // App is the infi9 TUI.
@@ -65,6 +69,8 @@ type App struct {
 	body   *tview.Flex
 
 	flashSeq int
+	hotkeys  []boundHotkey
+	plugins  []boundPlugin
 	connSeq  int
 	quit     context.CancelFunc
 	baseCtx  context.Context
@@ -86,6 +92,7 @@ func New(opts Options) (*App, error) {
 	a.baseCtx, a.quit = context.WithCancel(context.Background())
 	a.tv.SetScreen(a.scr)
 	a.clip = clipboard.New(a.osc52, opts.ClipboardClear)
+	a.bindExtensions()
 
 	a.header = newHeader(a)
 	a.prompt = newPrompt(a)
@@ -442,6 +449,18 @@ func (a *App) onKey(ev *tcell.EventKey) *tcell.EventKey {
 			return nil
 		}
 	}
+	for _, act := range a.pluginActions(v) {
+		if act.fn != nil && a.pluginMatches(act, ev) {
+			act.fn()
+			return nil
+		}
+	}
+	for _, h := range a.hotkeys {
+		if h.spec.matches(ev) {
+			a.runCommand(h.Command)
+			return nil
+		}
+	}
 	return ev
 }
 
@@ -483,6 +502,20 @@ var commands = []struct {
 	{[]string{"pam", "acct", "accounts"}, "PAM accounts"},
 	{[]string{"pf", "pamfolders"}, "PAM folders"},
 	{[]string{"session", "sessions", "ss"}, "PAM sessions"},
+	{[]string{"approvals", "approve"}, "PAM access requests waiting for you"},
+	{[]string{"find", "grep", "f"}, "Find a key in every project and env: `:find REGEX`"},
+	{[]string{"diff"}, "Compare the current folder across all environments"},
+	{[]string{"expiry", "expiring", "x"}, "Certificates, CAs, client secrets and grants expiring"},
+	{[]string{"syncs", "sync"}, "Secret and certificate sync health"},
+	{[]string{"rot", "rotations"}, "Secret rotations"},
+	{[]string{"dyn", "dynamic"}, "Dynamic secrets at the current path"},
+	{[]string{"audit", "logs"}, "Audit log (project or organization)"},
+	{[]string{"access", "members"}, "Users, groups and identities in the project"},
+	{[]string{"roles"}, "Project roles"},
+	{[]string{"identities", "ids"}, "Organization machine identities"},
+	{[]string{"keys", "kms"}, "KMS keys"},
+	{[]string{"findings", "scan"}, "Secret scanning findings"},
+	{[]string{"pulse", "overview"}, "Health overview"},
 	{[]string{"help", "h"}, "Key bindings"},
 	{[]string{"q", "quit", "q!", "exit"}, "Quit"},
 }
@@ -542,6 +575,55 @@ func (a *App) runCommand(line string) {
 		a.withProjectOfType(infisical.ProjectPAM, func(p infisical.Project) { a.resetStack(a.typedChain(p, nil)...) })
 	case is("pf", "pamfolders"):
 		a.withProjectOfType(infisical.ProjectPAM, func(p infisical.Project) { a.resetStack(a.typedChain(p, newPamFoldersView(a, p))...) })
+	case is("approvals", "approve"):
+		a.withProjectOfType(infisical.ProjectPAM, func(p infisical.Project) { a.resetStack(a.typedChain(p, newApprovalsView(a, p))...) })
+	case is("find", "grep", "f"):
+		if arg == "" {
+			a.flash(colWarn, "usage: :find REGEX   (matches key names and paths)")
+			return
+		}
+		a.push(newFindView(a, arg))
+	case is("diff"):
+		if a.needProject() {
+			a.push(newEnvDiffView(a, *a.project, pick(arg, pick(a.path, "/"))))
+		}
+	case is("expiry", "expiring", "x"):
+		a.push(newExpiryView(a))
+	case is("syncs", "sync"):
+		a.push(newSyncsView(a))
+	case is("rot", "rotations"):
+		a.push(newRotationsView(a))
+	case is("dyn", "dynamic"):
+		if !a.needProject() {
+			return
+		}
+		if a.env == "" {
+			a.flash(colWarn, "no environment selected: open one first (:env)")
+			return
+		}
+		a.push(newDynamicView(a, *a.project, a.env, pick(a.path, "/")))
+	case is("audit", "logs"):
+		a.push(newAuditView(a, a.project))
+	case is("access", "members"):
+		if a.project == nil {
+			a.flash(colWarn, "no project selected: pick one with :proj")
+			return
+		}
+		a.push(newMembersView(a, *a.project))
+	case is("roles"):
+		if a.project == nil {
+			a.flash(colWarn, "no project selected: pick one with :proj")
+			return
+		}
+		a.push(newRolesView(a, *a.project))
+	case is("identities", "ids"):
+		a.push(newIdentitiesView(a))
+	case is("keys", "kms"):
+		a.withProjectOfType(infisical.ProjectKMS, func(p infisical.Project) { a.resetStack(a.typedChain(p, nil)...) })
+	case is("findings", "scan"):
+		a.withProjectOfType(infisical.ProjectSecretScanning, func(p infisical.Project) { a.resetStack(a.typedChain(p, nil)...) })
+	case is("pulse", "overview"):
+		a.push(newPulseView(a))
 	case is("session", "sessions", "ss"):
 		a.withProjectOfType(infisical.ProjectPAM, func(p infisical.Project) { a.resetStack(a.typedChain(p, newPamSessionsView(a, p, ""))...) })
 	case is("tag", "tags"):

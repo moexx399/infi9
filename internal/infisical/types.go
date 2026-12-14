@@ -1,9 +1,11 @@
 // Package infisical is a small, read-only client for the Infisical REST API.
 //
 // It implements the GET endpoints infi9 needs, plus the certificate search
-// endpoint (a POST that only reads). It deliberately has no methods that
-// create, update or delete anything, and none that read private keys or PAM
-// credentials.
+// endpoint (a POST that only reads). The one state-changing call, approving
+// or rejecting a PAM access request, sits behind the separate Writer
+// interface. Nothing creates, updates or deletes secrets, certificates or
+// accounts, and nothing reads private keys, PAM credentials or dynamic
+// secret lease credentials.
 package infisical
 
 import (
@@ -42,10 +44,45 @@ type API interface {
 	ListPamFolders(ctx context.Context) ([]PamFolder, error)
 	ListPamAccounts(ctx context.Context, folderID string) ([]PamAccount, error)
 	ListPamSessions(ctx context.Context) ([]PamSession, error)
+	// ListPamApprovals lists access requests waiting for the caller
+	// (user logins only).
+	ListPamApprovals(ctx context.Context) ([]PamAccessRequest, error)
+
+	// Secrets across folders (find, environment diff).
+	ListSecretsRecursive(ctx context.Context, projectID, env, path string) ([]Secret, error)
+	// ListSecretValues returns path/key -> value at path and below. Only
+	// for explicit compare actions; do not keep the result.
+	ListSecretValues(ctx context.Context, projectID, env, path string) (map[string]string, error)
+
+	// Operations.
+	ListSecretSyncs(ctx context.Context, projectID string) ([]SecretSync, error)
+	ListPkiSyncs(ctx context.Context, projectID string) ([]PkiSync, error)
+	ListSecretRotations(ctx context.Context, projectID string) ([]SecretRotation, error)
+	ListDynamicSecrets(ctx context.Context, projectSlug, env, path string) ([]DynamicSecret, error)
+	ListDynamicSecretLeases(ctx context.Context, projectSlug, env, path, name string) ([]DynamicSecretLease, error)
+	ListAuditLogs(ctx context.Context, q AuditQuery) ([]AuditLog, error)
+
+	// Access.
+	ListProjectMembers(ctx context.Context, projectID string) ([]Member, error)
+	ListProjectRoles(ctx context.Context, projectID string) ([]ProjectRole, error)
+	ListOrgIdentities(ctx context.Context, orgID string) ([]OrgIdentity, error)
+	ListClientSecrets(ctx context.Context, identityID string) ([]ClientSecret, error)
+
+	// KMS and secret scanning projects.
+	ListKMSKeys(ctx context.Context, projectID string) ([]KMSKey, error)
+	ListScanFindings(ctx context.Context, projectID string) ([]ScanFinding, error)
+	ListScanDataSources(ctx context.Context, projectID string) ([]ScanDataSource, error)
 	// Host is the base URL of the Infisical instance, without /api.
 	Host() string
 	// Latency is the duration of the most recent API request.
 	Latency() time.Duration
+}
+
+// Writer holds infi9's only state-changing call. It is a separate
+// interface so read-only contexts can be handed an API without it.
+type Writer interface {
+	// DecidePamAccessRequest approves or rejects a PAM access request.
+	DecidePamAccessRequest(ctx context.Context, requestID string, approve bool, comment string) error
 }
 
 // Identity is who the client is authenticated as.

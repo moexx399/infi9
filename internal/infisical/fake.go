@@ -22,6 +22,8 @@ type Fake struct {
 	Certs map[string]*FakeCertProject
 	// PAM is the organization's PAM data; nil means no access.
 	PAM *FakePAM
+	// Ops holds syncs, rotations, audit logs, access, KMS and scanning data.
+	Ops *FakeOps
 	// Err, when set, is returned by every call (for error-path tests).
 	Err error
 	// Calls counts calls per method name.
@@ -244,5 +246,6 @@ func NewDemo() *Fake {
 		}
 	}
 	f.addDemoCertsAndPAM(now)
+	f.addDemoOps(now)
 	return f
 }

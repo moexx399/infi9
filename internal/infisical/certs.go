@@ -21,7 +21,7 @@ const (
 // An empty type comes from old servers that only had secret projects.
 func SupportedProjectType(t string) bool {
 	switch t {
-	case "", ProjectSecretManager, ProjectCertManager, ProjectPAM:
+	case "", ProjectSecretManager, ProjectCertManager, ProjectPAM, ProjectKMS, ProjectSecretScanning:
 		return true
 	}
 	return false
