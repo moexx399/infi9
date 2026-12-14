@@ -53,9 +53,30 @@ func start(t *testing.T, fake *infisical.Fake, mutate func(*Options)) *harness {
 	return &harness{t: t, app: app, sim: sim, api: fake}
 }
 
+// contents copies the screen on the UI goroutine; GetContents returns the
+// simulator's live buffer, which the UI goroutine writes while drawing.
+func (h *harness) contents() ([]tcell.SimCell, int, int) {
+	var (
+		cells []tcell.SimCell
+		w, ht int
+	)
+	done := make(chan struct{})
+	h.app.tv.QueueUpdate(func() {
+		c, cw, ch := h.sim.GetContents()
+		cells = make([]tcell.SimCell, len(c))
+		for i, cell := range c {
+			cells[i] = tcell.SimCell{Style: cell.Style, Runes: append([]rune(nil), cell.Runes...)}
+		}
+		w, ht = cw, ch
+		close(done)
+	})
+	<-done
+	return cells, w, ht
+}
+
 // text returns the screen as lines of text.
 func (h *harness) text() string {
-	cells, w, ht := h.sim.GetContents()
+	cells, w, ht := h.contents()
 	var b strings.Builder
 	for y := 0; y < ht; y++ {
 		for x := 0; x < w; x++ {
@@ -128,7 +149,7 @@ func (h *harness) snapshot(name string) {
 		return
 	}
 	h.sync()
-	cells, w, ht := h.sim.GetContents()
+	cells, w, ht := h.contents()
 	var b strings.Builder
 	b.WriteString(`<!doctype html><meta charset="utf-8"><style>body{margin:0;background:#000}pre{margin:0;padding:10px;font:14px/1.25 "Liberation Mono","DejaVu Sans Mono",monospace;background:#000}span{white-space:pre;display:inline-block;width:0.6em;overflow:hidden;vertical-align:top}</style><pre>`)
 	for y := 0; y < ht; y++ {
