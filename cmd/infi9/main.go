@@ -54,7 +54,9 @@ TUI flags:
   --debug-log FILE  log API requests (method, path, status, timing; never values)
 
 Credentials come from the environment first (INFISICAL_UNIVERSAL_AUTH_CLIENT_ID,
-INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET, INFISICAL_TOKEN), then the OS keyring.
+INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET, INFISICAL_MACHINE_IDENTITY_ID,
+INFISICAL_JWT, INFISICAL_TOKEN), then the OS keyring. oidc-auth contexts can
+read the JWT from a file or command instead (auth.jwtFile, auth.jwtCommand).
 With no config file, those variables plus INFISICAL_DOMAIN form an implicit
 context named "env".
 
@@ -191,7 +193,7 @@ func runTUI(args []string) error {
 			}
 		}
 		if len(opts.Contexts) == 0 {
-			return fmt.Errorf("no contexts configured.\n\nAdd one, for example:\n  infi9 ctx add prod --host https://infisical.example.com --auth universal-auth --client-id <id>\n  infi9 login prod\n\nor set INFISICAL_UNIVERSAL_AUTH_CLIENT_ID/SECRET (or INFISICAL_TOKEN), or try: infi9 --demo")
+			return fmt.Errorf("no contexts configured.\n\nAdd one, for example:\n  infi9 ctx add prod --host https://infisical.example.com --auth universal-auth --client-id <id>\n  infi9 login prod\n\nor set INFISICAL_UNIVERSAL_AUTH_CLIENT_ID/SECRET (or INFISICAL_MACHINE_IDENTITY_ID + INFISICAL_JWT, or INFISICAL_TOKEN), or try: infi9 --demo")
 		}
 		opts.Current = *ctxName
 		if opts.Current == "" {
@@ -316,7 +318,7 @@ func runCtx(args []string) error {
 
 func ctxAdd(cfg *config.Config, args []string) error {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return errors.New("usage: infi9 ctx add NAME --host HOST --auth universal-auth|token|infisical-cli [--client-id ID] [--org-slug SLUG] [--project REF] [--env SLUG] [--path PATH] [--danger] [--ca-file FILE] [--insecure-skip-verify] [--cli-path PATH]")
+		return errors.New("usage: infi9 ctx add NAME --host HOST --auth universal-auth|oidc-auth|token|infisical-cli [--client-id ID] [--identity-id ID] [--jwt-file FILE | --jwt-command CMD] [--org-slug SLUG] [--project REF] [--env SLUG] [--path PATH] [--danger] [--ca-file FILE] [--insecure-skip-verify] [--cli-path PATH]")
 	}
 	name := args[0]
 	c := config.Context{Name: name}
@@ -325,8 +327,11 @@ func ctxAdd(cfg *config.Config, args []string) error {
 	}
 	fs := flag.NewFlagSet("ctx add", flag.ContinueOnError)
 	host := fs.String("host", c.Host, "us, eu, or the URL of a self-hosted instance")
-	method := fs.String("auth", c.Auth.Method, "universal-auth, token or infisical-cli")
+	method := fs.String("auth", c.Auth.Method, "universal-auth, oidc-auth, token or infisical-cli")
 	clientID := fs.String("client-id", c.Auth.ClientID, "")
+	identityID := fs.String("identity-id", c.Auth.IdentityID, "machine identity ID (oidc-auth)")
+	jwtFile := fs.String("jwt-file", c.Auth.JWTFile, "file holding the OIDC JWT, re-read on every login (oidc-auth)")
+	jwtCommand := fs.String("jwt-command", c.Auth.JWTCommand, "shell command printing the OIDC JWT (oidc-auth)")
 	org := fs.String("org-slug", c.Auth.OrganizationSlug, "")
 	cliPath := fs.String("cli-path", c.Auth.CLIPath, "")
 	project := fs.String("project", c.Project, "")
@@ -344,12 +349,19 @@ func ctxAdd(cfg *config.Config, args []string) error {
 		return err
 	}
 	c.Host = h
-	c.Auth = config.Auth{Method: *method, ClientID: *clientID, OrganizationSlug: *org, CLIPath: *cliPath}
+	c.Auth = config.Auth{Method: *method, ClientID: *clientID, OrganizationSlug: *org, CLIPath: *cliPath,
+		IdentityID: *identityID, JWTFile: *jwtFile, JWTCommand: *jwtCommand}
 	if c.Auth.Method == "" {
 		c.Auth.Method = config.AuthUniversal
 	}
 	if c.Auth.Method == config.AuthUniversal && c.Auth.ClientID == "" {
 		return errors.New("--client-id is required for universal-auth")
+	}
+	if c.Auth.Method == config.AuthOIDC && c.Auth.IdentityID == "" {
+		return errors.New("--identity-id is required for oidc-auth")
+	}
+	if c.Auth.Method != config.AuthOIDC {
+		c.Auth.IdentityID, c.Auth.JWTFile, c.Auth.JWTCommand = "", "", ""
 	}
 	c.Project, c.Environment, c.Path, c.Danger, c.ReadOnly = *project, *env, *path, *danger, *ro
 	c.TLS = config.TLS{CAFile: *ca, InsecureSkipVerify: *insecure}
@@ -361,8 +373,11 @@ func ctxAdd(cfg *config.Config, args []string) error {
 		return err
 	}
 	fmt.Printf("Saved context %q to %s.\n", name, cfg.Path())
-	if kind := creds.KindFor(c.Auth.Method); kind != "" {
-		fmt.Printf("Next: infi9 login %s   (stores the %s in the OS keyring)\n", name, kind)
+	switch {
+	case creds.NeedsStoredSecret(c.Auth):
+		fmt.Printf("Next: infi9 login %s   (stores the %s in the OS keyring)\n", name, creds.KindFor(c.Auth.Method))
+	case c.Auth.Method == config.AuthOIDC:
+		fmt.Printf("Next: infi9 login %s   (checks that the OIDC login works)\n", name)
 	}
 	return nil
 }
@@ -399,26 +414,36 @@ func runLogin(args []string) error {
 		fmt.Printf("Context %q uses the Infisical CLI's session; run `infisical login` instead.\n", c.Name)
 		return nil
 	}
-	label := "Client secret"
-	if kind == creds.KindToken {
-		label = "Access token"
+	if creds.NeedsStoredSecret(c.Auth) {
+		label := "Client secret"
+		switch kind {
+		case creds.KindToken:
+			label = "Access token"
+		case creds.KindJWT:
+			label = "OIDC JWT"
+		}
+		value, err := readSecret(fmt.Sprintf("%s for %s: ", label, c.Name))
+		if err != nil {
+			return err
+		}
+		if value == "" {
+			return errors.New("nothing entered")
+		}
+		if err := creds.Save(c.Name, kind, value); err != nil {
+			return err
+		}
+		fmt.Println("Stored in the OS keyring. Verifying…")
+	} else {
+		fmt.Println("The JWT comes from the context's jwtFile/jwtCommand; nothing to store. Verifying…")
 	}
-	value, err := readSecret(fmt.Sprintf("%s for %s: ", label, c.Name))
-	if err != nil {
-		return err
-	}
-	if value == "" {
-		return errors.New("nothing entered")
-	}
-	if err := creds.Save(c.Name, kind, value); err != nil {
-		return err
-	}
-	fmt.Println("Stored in the OS keyring. Verifying…")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cl, err := connect(ctx, *c, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
-		return fmt.Errorf("credential saved, but login failed: %w", err)
+		if creds.NeedsStoredSecret(c.Auth) {
+			return fmt.Errorf("credential saved, but login failed: %w", err)
+		}
+		return fmt.Errorf("login failed: %w", err)
 	}
 	ps, err := cl.ListProjects(ctx)
 	if err != nil {
@@ -440,6 +465,13 @@ func runLogout(args []string) error {
 	kind := creds.KindFor(c.Auth.Method)
 	if kind == "" {
 		fmt.Printf("Context %q stores nothing; use `infisical logout` for the CLI session.\n", c.Name)
+		return nil
+	}
+	if !creds.NeedsStoredSecret(c.Auth) {
+		// Best-effort cleanup of a JWT stored before jwtFile/jwtCommand was
+		// set; hosts without a keyring are fine.
+		_ = creds.Delete(c.Name, kind)
+		fmt.Printf("Context %q reads its JWT from jwtFile/jwtCommand; nothing stored in the OS keyring.\n", c.Name)
 		return nil
 	}
 	if err := creds.Delete(c.Name, kind); err != nil {

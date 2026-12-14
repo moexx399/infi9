@@ -76,28 +76,96 @@ func (u *UniversalAuth) Token(ctx context.Context, c *Client) (string, error) {
 		return "", errors.New("universal auth needs a client ID and client secret")
 	}
 	body := map[string]string{"clientId": u.ClientID, "clientSecret": u.ClientSecret}
-	if u.OrgSlug != "" {
-		body["organizationSlug"] = u.OrgSlug
+	tok, exp, err := machineLogin(ctx, c, "universal auth", "/api/v1/auth/universal-auth/login", body, u.OrgSlug)
+	if err != nil {
+		return "", err
+	}
+	u.token, u.expires = tok, exp
+	return tok, nil
+}
+
+// OIDCAuth logs in as a machine identity with OIDC Auth: a JWT issued by an
+// external OIDC provider (Kubernetes service account, GitHub Actions, GitLab
+// CI, a cloud workload identity...) is exchanged for an access token.
+type OIDCAuth struct {
+	IdentityID string
+	OrgSlug    string // optional; defaults to the identity's own org
+	// JWT returns the provider's token. It is called on every login, so a
+	// rotating source (a projected token file, a command) stays fresh.
+	JWT func(ctx context.Context) (string, error)
+
+	mu      sync.Mutex
+	token   string
+	expires time.Time
+}
+
+// Method implements Authenticator.
+func (*OIDCAuth) Method() string { return "oidc-auth" }
+
+// Invalidate implements Authenticator.
+func (o *OIDCAuth) Invalidate() {
+	o.mu.Lock()
+	o.token = ""
+	o.mu.Unlock()
+}
+
+// Token implements Authenticator. Like UniversalAuth it logs in again at 90%
+// of the access token TTL, fetching a fresh JWT each time.
+func (o *OIDCAuth) Token(ctx context.Context, c *Client) (string, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.token != "" && time.Now().Before(o.expires) {
+		return o.token, nil
+	}
+	if o.IdentityID == "" {
+		return "", errors.New("oidc auth needs a machine identity ID")
+	}
+	if o.JWT == nil {
+		return "", errors.New("oidc auth needs a JWT source")
+	}
+	jwt, err := o.JWT(ctx)
+	if err != nil {
+		return "", fmt.Errorf("oidc auth: %w", err)
+	}
+	jwt = strings.TrimSpace(jwt)
+	if strings.Count(jwt, ".") != 2 {
+		return "", errors.New("oidc auth: the configured JWT source did not return a JWT")
+	}
+	if cl, ok := parseJWT(jwt); ok && cl.Exp != 0 && time.Now().After(time.Unix(cl.Exp, 0)) {
+		return "", fmt.Errorf("oidc auth: the JWT expired at %s; get a fresh one from your OIDC provider", time.Unix(cl.Exp, 0).Format(time.RFC3339))
+	}
+	body := map[string]string{"identityId": o.IdentityID, "jwt": jwt}
+	tok, exp, err := machineLogin(ctx, c, "oidc auth", "/api/v1/auth/oidc-auth/login", body, o.OrgSlug)
+	if err != nil {
+		return "", err
+	}
+	o.token, o.expires = tok, exp
+	return tok, nil
+}
+
+// machineLogin posts a machine identity login and returns the access token
+// with the time to log in again (90% of its TTL).
+func machineLogin(ctx context.Context, c *Client, label, path string, body map[string]string, orgSlug string) (string, time.Time, error) {
+	if orgSlug != "" {
+		body["organizationSlug"] = orgSlug
 	}
 	buf, _ := json.Marshal(body)
 	var r struct {
 		AccessToken string `json:"accessToken"`
 		ExpiresIn   int    `json:"expiresIn"`
 	}
-	err := c.do(ctx, http.MethodPost, "/api/v1/auth/universal-auth/login", nil, bytes.NewReader(buf), "", &r)
-	if err != nil {
-		return "", fmt.Errorf("universal auth login: %w", err)
+	if err := c.do(ctx, http.MethodPost, path, nil, bytes.NewReader(buf), "", &r); err != nil {
+		return "", time.Time{}, fmt.Errorf("%s login: %w", label, err)
 	}
 	if r.AccessToken == "" {
-		return "", errors.New("universal auth login: empty access token")
+		return "", time.Time{}, fmt.Errorf("%s login: empty access token", label)
 	}
 	ttl := time.Duration(r.ExpiresIn) * time.Second
 	if ttl <= 0 {
 		ttl = 5 * time.Minute
 	}
 	// Refresh at 90% of the TTL so long-lived sessions never hit a 401.
-	u.token, u.expires = r.AccessToken, time.Now().Add(ttl*9/10)
-	return u.token, nil
+	return r.AccessToken, time.Now().Add(ttl * 9 / 10), nil
 }
 
 // CLIToken borrows the session of a user logged in with the Infisical CLI

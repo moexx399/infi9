@@ -3,9 +3,16 @@
 package creds
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
 
 	"github.com/moexx399/infi9/internal/config"
 	"github.com/moexx399/infi9/internal/infisical"
@@ -19,6 +26,7 @@ const Service = "infi9"
 const (
 	KindClientSecret = "client-secret"
 	KindToken        = "token"
+	KindJWT          = "oidc-jwt"
 )
 
 // Keyring abstracts the OS keyring so tests can swap it.
@@ -47,8 +55,19 @@ func KindFor(method string) string {
 		return KindClientSecret
 	case config.AuthToken:
 		return KindToken
+	case config.AuthOIDC:
+		return KindJWT
 	}
 	return ""
+}
+
+// NeedsStoredSecret reports whether `infi9 login` should prompt for a
+// credential. oidc-auth contexts with a JWT file or command need none.
+func NeedsStoredSecret(a config.Auth) bool {
+	if a.Method == config.AuthOIDC && (a.JWTFile != "" || a.JWTCommand != "") {
+		return false
+	}
+	return KindFor(a.Method) != ""
 }
 
 // Save stores a credential for a context.
@@ -105,6 +124,19 @@ func Authenticator(c config.Context) (infisical.Authenticator, error) {
 			return nil, err
 		}
 		return infisical.StaticToken{Value: tok}, nil
+	case config.AuthOIDC:
+		id := c.Auth.IdentityID
+		if id == "" {
+			id = os.Getenv("INFISICAL_MACHINE_IDENTITY_ID")
+		}
+		if id == "" {
+			return nil, fmt.Errorf("context %q: auth.identityId is not set", c.Name)
+		}
+		src, err := jwtSource(c)
+		if err != nil {
+			return nil, err
+		}
+		return &infisical.OIDCAuth{IdentityID: id, OrgSlug: c.Auth.OrganizationSlug, JWT: src}, nil
 	case config.AuthCLI:
 		host, err := infisical.NormalizeHost(c.Host)
 		if err != nil {
@@ -113,4 +145,76 @@ func Authenticator(c config.Context) (infisical.Authenticator, error) {
 		return &infisical.CLIToken{Command: c.Auth.CLIPath, Domain: host + "/api"}, nil
 	}
 	return nil, fmt.Errorf("context %q: unknown auth method %q", c.Name, c.Auth.Method)
+}
+
+// JWTCommandTimeout bounds auth.jwtCommand.
+var JWTCommandTimeout = 30 * time.Second
+
+// jwtSource picks where an oidc-auth context gets its JWT: auth.jwtFile or
+// auth.jwtCommand (re-read on every login), else INFISICAL_JWT, else the
+// OS keyring.
+func jwtSource(c config.Context) (func(context.Context) (string, error), error) {
+	switch {
+	case c.Auth.JWTFile != "":
+		path := expandPath(c.Auth.JWTFile)
+		return func(context.Context) (string, error) {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return "", fmt.Errorf("read auth.jwtFile: %w", err)
+			}
+			return strings.TrimSpace(string(b)), nil
+		}, nil
+	case c.Auth.JWTCommand != "":
+		command := c.Auth.JWTCommand
+		return func(ctx context.Context) (string, error) { return runJWTCommand(ctx, command) }, nil
+	}
+	for _, name := range config.JWTEnvVars {
+		if v := os.Getenv(name); v != "" {
+			return staticJWT(v), nil
+		}
+	}
+	v, err := lookup(c.Name, KindJWT, config.JWTEnvVars[0])
+	if err != nil {
+		return nil, err
+	}
+	return staticJWT(v), nil
+}
+
+func staticJWT(v string) func(context.Context) (string, error) {
+	return func(context.Context) (string, error) { return v, nil }
+}
+
+// runJWTCommand runs auth.jwtCommand through the shell and returns its
+// output. Errors carry stderr, never stdout (which would be the token).
+func runJWTCommand(ctx context.Context, command string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, JWTCommandTimeout)
+	defer cancel()
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.CommandContext(ctx, "cmd", "/C", command)
+	} else {
+		cmd = exec.CommandContext(ctx, "sh", "-c", command)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("auth.jwtCommand failed: %s", msg)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// expandPath expands a leading ~ and environment variables.
+func expandPath(p string) string {
+	p = os.ExpandEnv(p)
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			p = filepath.Join(home, p[1:])
+		}
+	}
+	return p
 }

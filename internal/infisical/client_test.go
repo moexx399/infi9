@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func jwt(claims map[string]any) string {
@@ -295,5 +297,87 @@ func TestErrorsDoNotLeakTokens(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "super-secret-token") {
 		t.Fatal("token in error message")
+	}
+}
+
+func TestOIDCAuthFetchesFreshJWTOnEveryLogin(t *testing.T) {
+	var logins, calls, jwts atomic.Int32
+	var lastJWT atomic.Value
+	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/auth/oidc-auth/login":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["identityId"] != "mi-1" || body["organizationSlug"] != "acme" || body["jwt"] != lastJWT.Load() {
+				writeJSON(w, 401, map[string]any{"message": "Unauthorized"})
+				return
+			}
+			n := logins.Add(1)
+			writeJSON(w, 200, map[string]any{"accessToken": fmt.Sprintf("t%d", n), "expiresIn": 7200, "accessTokenMaxTTL": 7200, "tokenType": "Bearer"})
+		case "/api/v1/projects":
+			if r.Header.Get("Authorization") == "Bearer t1" && calls.Add(1) > 1 {
+				writeJSON(w, 403, map[string]any{"statusCode": 403, "message": "invalid token", "error": "TokenError"})
+				return
+			}
+			writeJSON(w, 200, map[string]any{"projects": []any{}, "totalCount": 0})
+		default:
+			routeNotFound(w, r)
+		}
+	}), &OIDCAuth{IdentityID: "mi-1", OrgSlug: "acme", JWT: func(context.Context) (string, error) {
+		tok := jwt(map[string]any{"sub": "system:serviceaccount:ops:infi9", "n": jwts.Add(1), "exp": time.Now().Add(time.Hour).Unix()})
+		lastJWT.Store(tok)
+		return tok + "\n", nil
+	}})
+	ctx := context.Background()
+	if err := c.Login(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ListProjects(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if logins.Load() != 1 || jwts.Load() != 1 {
+		t.Fatalf("logins = %d, jwts = %d, want cached token", logins.Load(), jwts.Load())
+	}
+	if _, err := c.ListProjects(ctx); err != nil {
+		t.Fatalf("after revocation: %v", err)
+	}
+	if logins.Load() != 2 || jwts.Load() != 2 {
+		t.Fatalf("logins = %d, jwts = %d, want a re-login with a fresh JWT", logins.Load(), jwts.Load())
+	}
+}
+
+func TestOIDCAuthRejectsBadJWTsBeforeCallingTheServer(t *testing.T) {
+	var hits atomic.Int32
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); routeNotFound(w, r) })
+	expired := jwt(map[string]any{"exp": time.Now().Add(-time.Hour).Unix()})
+	for name, tc := range map[string]struct {
+		src  func(context.Context) (string, error)
+		want string
+	}{
+		"expired":   {func(context.Context) (string, error) { return expired, nil }, "expired at"},
+		"not a jwt": {func(context.Context) (string, error) { return "hello", nil }, "did not return a JWT"},
+		"source":    {func(context.Context) (string, error) { return "", errors.New("read auth.jwtFile: no such file") }, "no such file"},
+	} {
+		c := newTestClient(t, h, &OIDCAuth{IdentityID: "mi-1", JWT: tc.src})
+		err := c.Login(context.Background())
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want %q", name, err, tc.want)
+		}
+		if err != nil && strings.Contains(err.Error(), expired) {
+			t.Errorf("%s: error leaks the JWT", name)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("server called %d times", hits.Load())
+	}
+}
+
+func TestOIDCAuthServerRejection(t *testing.T) {
+	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 404, map[string]any{"statusCode": 404, "message": "OIDC auth method not found for identity, did you configure OIDC auth?", "error": "NotFound"})
+	}), &OIDCAuth{IdentityID: "mi-1", JWT: func(context.Context) (string, error) { return jwt(map[string]any{"sub": "x"}), nil }})
+	err := c.Login(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "oidc auth login") || !strings.Contains(err.Error(), "did you configure OIDC auth") {
+		t.Fatalf("err = %v", err)
 	}
 }

@@ -19,6 +19,7 @@ const (
 	AuthUniversal = "universal-auth"
 	AuthToken     = "token"
 	AuthCLI       = "infisical-cli"
+	AuthOIDC      = "oidc-auth"
 )
 
 // Duration is a time.Duration that reads and writes as "30s" in YAML.
@@ -48,6 +49,13 @@ type Auth struct {
 	ClientID         string `yaml:"clientId,omitempty"`
 	OrganizationSlug string `yaml:"organizationSlug,omitempty"`
 	CLIPath          string `yaml:"cliPath,omitempty"`
+	// IdentityID is the machine identity for oidc-auth.
+	IdentityID string `yaml:"identityId,omitempty"`
+	// JWTFile and JWTCommand say where oidc-auth gets the OIDC provider's
+	// token (at most one). Both are read again on every login. Without
+	// either, the JWT comes from INFISICAL_JWT or the OS keyring.
+	JWTFile    string `yaml:"jwtFile,omitempty"`
+	JWTCommand string `yaml:"jwtCommand,omitempty"`
 }
 
 // TLS holds transport options for self-hosted instances.
@@ -185,8 +193,12 @@ func (c *Config) Validate() error {
 		seen[ctx.Name] = true
 		switch ctx.Auth.Method {
 		case AuthUniversal, AuthToken, AuthCLI:
+		case AuthOIDC:
+			if ctx.Auth.JWTFile != "" && ctx.Auth.JWTCommand != "" {
+				return fmt.Errorf("%s: context %q: set auth.jwtFile or auth.jwtCommand, not both", c.path, ctx.Name)
+			}
 		case "":
-			return fmt.Errorf("%s: context %q: auth.method is required (%s, %s or %s)", c.path, ctx.Name, AuthUniversal, AuthToken, AuthCLI)
+			return fmt.Errorf("%s: context %q: auth.method is required (%s, %s, %s or %s)", c.path, ctx.Name, AuthUniversal, AuthOIDC, AuthToken, AuthCLI)
 		default:
 			return fmt.Errorf("%s: context %q: unknown auth.method %q", c.path, ctx.Name, ctx.Auth.Method)
 		}
@@ -270,6 +282,8 @@ func FromEnv() (Context, bool) {
 	switch {
 	case os.Getenv("INFISICAL_UNIVERSAL_AUTH_CLIENT_ID") != "" && os.Getenv("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET") != "":
 		ctx.Auth = Auth{Method: AuthUniversal, ClientID: os.Getenv("INFISICAL_UNIVERSAL_AUTH_CLIENT_ID")}
+	case os.Getenv("INFISICAL_MACHINE_IDENTITY_ID") != "" && firstEnv(JWTEnvVars...) != "":
+		ctx.Auth = Auth{Method: AuthOIDC, IdentityID: os.Getenv("INFISICAL_MACHINE_IDENTITY_ID")}
 	case os.Getenv("INFISICAL_TOKEN") != "":
 		ctx.Auth = Auth{Method: AuthToken}
 	default:
@@ -277,6 +291,10 @@ func FromEnv() (Context, bool) {
 	}
 	return ctx, true
 }
+
+// JWTEnvVars hold an OIDC JWT, as read by the Infisical CLI
+// (INFISICAL_OIDC_AUTH_JWT is its deprecated name).
+var JWTEnvVars = []string{"INFISICAL_JWT", "INFISICAL_OIDC_AUTH_JWT"}
 
 func firstEnv(names ...string) string {
 	for _, n := range names {

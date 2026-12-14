@@ -114,12 +114,42 @@ infi9
 | `auth.method`    | Credential | Where it comes from |
 |------------------|------------|---------------------|
 | `universal-auth` | client ID + client secret | `clientId` in the config; secret from `INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET` or the OS keyring (`infi9 login`) |
+| `oidc-auth`      | machine identity ID + a JWT from your OIDC provider | `identityId` in the config (or `INFISICAL_MACHINE_IDENTITY_ID`); JWT from `jwtFile` or `jwtCommand`, else `INFISICAL_JWT`, else the OS keyring (`infi9 login`) |
 | `token`          | access token (Token Auth identity or user JWT) | `INFISICAL_TOKEN` or the OS keyring (`infi9 login`) |
 | `infisical-cli`  | your user session | runs `infisical user get token --plain` (log in with `infisical login` first) |
 
 Environment variables win over the keyring. Universal Auth tokens are renewed
 by logging in again before they expire, and on a rejected token infi9 logs
 in again once before reporting an error.
+
+### OIDC Auth
+
+[OIDC Auth](https://infisical.com/docs/documentation/platform/identities/oidc-auth/general)
+logs a machine identity in with a token from an OIDC provider: a Kubernetes
+service account, GitHub Actions, GitLab CI, a cloud workload identity. Those
+tokens are short-lived, so point the context at where a fresh one can be read
+and infi9 reads it again on every login (it logs in again before the access
+token expires, like Universal Auth):
+
+```bash
+# A Kubernetes pod (projected service account token, rotated by the kubelet)
+infi9 ctx add cluster --host https://infisical.example.com --auth oidc-auth \
+  --identity-id <identity-id> --jwt-file /var/run/secrets/tokens/infisical
+
+# Any command that prints the JWT, run through the shell
+infi9 ctx add gha --host us --auth oidc-auth --identity-id <identity-id> \
+  --jwt-command 'curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://app.infisical.com" | jq -r .value'
+
+infi9 login cluster   # nothing to store; checks that the login works
+```
+
+Without `--jwt-file`/`--jwt-command`, `infi9 login` prompts for a JWT and
+stores it in the OS keyring, which only lasts as long as that token.
+`jwtFile` expands `~` and `$VARS`; `jwtCommand` must finish within 30s, and
+its stderr (never its output) is shown when it fails. A JWT that has already
+expired is reported without calling Infisical. With no config file,
+`INFISICAL_MACHINE_IDENTITY_ID` plus `INFISICAL_JWT` (the Infisical CLI's
+variables) form the implicit `env` context.
 
 The identity needs read access to the projects and environments you browse.
 Permission errors are shown on the status line instead of failing the view.
@@ -374,6 +404,12 @@ contexts:
     host: us
     auth:
       method: infisical-cli
+  - name: cluster
+    host: https://infisical.example.com
+    auth:
+      method: oidc-auth
+      identityId: 2c5b...
+      jwtFile: /var/run/secrets/tokens/infisical   # or jwtCommand: "..."
 ```
 
 No credentials are written to this file.

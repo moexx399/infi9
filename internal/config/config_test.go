@@ -75,6 +75,9 @@ func TestFromEnv(t *testing.T) {
 	t.Setenv("INFISICAL_UNIVERSAL_AUTH_CLIENT_ID", "")
 	t.Setenv("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET", "")
 	t.Setenv("INFISICAL_TOKEN", "")
+	t.Setenv("INFISICAL_MACHINE_IDENTITY_ID", "")
+	t.Setenv("INFISICAL_JWT", "")
+	t.Setenv("INFISICAL_OIDC_AUTH_JWT", "")
 	if _, ok := FromEnv(); ok {
 		t.Fatal("context from empty env")
 	}
@@ -84,5 +87,32 @@ func TestFromEnv(t *testing.T) {
 	c, ok := FromEnv()
 	if !ok || c.Auth.Method != AuthUniversal || c.Host != "https://infisical.example.com" || c.Auth.ClientID != "id" {
 		t.Fatalf("FromEnv = %+v, %v", c, ok)
+	}
+}
+
+func TestFromEnvOIDC(t *testing.T) {
+	t.Setenv("INFISICAL_UNIVERSAL_AUTH_CLIENT_ID", "")
+	t.Setenv("INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET", "")
+	t.Setenv("INFISICAL_TOKEN", "")
+	t.Setenv("INFISICAL_JWT", "")
+	t.Setenv("INFISICAL_MACHINE_IDENTITY_ID", "mi-1")
+	if _, ok := FromEnv(); ok {
+		t.Fatal("context from an identity ID without a JWT")
+	}
+	t.Setenv("INFISICAL_OIDC_AUTH_JWT", "a.b.c")
+	c, ok := FromEnv()
+	if !ok || c.Auth.Method != AuthOIDC || c.Auth.IdentityID != "mi-1" {
+		t.Fatalf("FromEnv = %+v, %v", c, ok)
+	}
+}
+
+func TestValidateOIDCSources(t *testing.T) {
+	c := &Config{path: "x.yaml", Contexts: []Context{{Name: "k", Auth: Auth{Method: AuthOIDC, IdentityID: "mi", JWTFile: "/t", JWTCommand: "cat /t"}}}}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "not both") {
+		t.Fatalf("err = %v", err)
+	}
+	c.Contexts[0].Auth.JWTCommand = ""
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
 	}
 }

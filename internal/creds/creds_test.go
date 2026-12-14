@@ -1,7 +1,11 @@
 package creds
 
 import (
+	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -33,7 +37,7 @@ func useMem(t *testing.T) memKeyring {
 	old := Store
 	Store = m
 	t.Cleanup(func() { Store = old })
-	for _, v := range []string{"INFISICAL_UNIVERSAL_AUTH_CLIENT_ID", "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET", "INFISICAL_TOKEN"} {
+	for _, v := range []string{"INFISICAL_UNIVERSAL_AUTH_CLIENT_ID", "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET", "INFISICAL_TOKEN", "INFISICAL_MACHINE_IDENTITY_ID", "INFISICAL_JWT", "INFISICAL_OIDC_AUTH_JWT"} {
 		t.Setenv(v, "")
 	}
 	return m
@@ -106,3 +110,122 @@ type failing struct{}
 func (failing) Get(string, string) (string, error) { return "", errors.New("dbus: no session bus") }
 func (failing) Set(string, string, string) error   { return errors.New("dbus: no session bus") }
 func (failing) Delete(string, string) error        { return errors.New("dbus: no session bus") }
+
+func oidcJWT(t *testing.T, a infisical.Authenticator) (*infisical.OIDCAuth, string) {
+	t.Helper()
+	o, ok := a.(*infisical.OIDCAuth)
+	if !ok {
+		t.Fatalf("authenticator = %#v", a)
+	}
+	v, err := o.JWT(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o, v
+}
+
+func TestOIDCFromKeyringAndEnv(t *testing.T) {
+	useMem(t)
+	ctx := config.Context{Name: "k8s", Auth: config.Auth{Method: config.AuthOIDC, IdentityID: "mi-1", OrganizationSlug: "acme"}}
+	if _, err := Authenticator(ctx); err == nil || !strings.Contains(err.Error(), "infi9 login k8s") || !strings.Contains(err.Error(), "INFISICAL_JWT") {
+		t.Fatalf("err = %v, want login hint", err)
+	}
+	_ = Save("k8s", KindJWT, "from-keyring")
+	a, err := Authenticator(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o, v := oidcJWT(t, a); v != "from-keyring" || o.IdentityID != "mi-1" || o.OrgSlug != "acme" || o.Method() != "oidc-auth" {
+		t.Fatalf("oidc = %+v, jwt %q", o, v)
+	}
+	t.Setenv("INFISICAL_OIDC_AUTH_JWT", "from-old-env")
+	a, _ = Authenticator(ctx)
+	if _, v := oidcJWT(t, a); v != "from-old-env" {
+		t.Fatalf("jwt = %q, want deprecated env var over keyring", v)
+	}
+	t.Setenv("INFISICAL_JWT", "from-env")
+	a, _ = Authenticator(ctx)
+	if _, v := oidcJWT(t, a); v != "from-env" {
+		t.Fatalf("jwt = %q, want INFISICAL_JWT first", v)
+	}
+}
+
+func TestOIDCIdentityFromEnv(t *testing.T) {
+	useMem(t)
+	t.Setenv("INFISICAL_JWT", "j")
+	ctx := config.Context{Name: "x", Auth: config.Auth{Method: config.AuthOIDC}}
+	if _, err := Authenticator(ctx); err == nil || !strings.Contains(err.Error(), "identityId") {
+		t.Fatalf("err = %v", err)
+	}
+	t.Setenv("INFISICAL_MACHINE_IDENTITY_ID", "mi-env")
+	a, err := Authenticator(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o, _ := oidcJWT(t, a); o.IdentityID != "mi-env" {
+		t.Fatalf("identity = %q", o.IdentityID)
+	}
+}
+
+func TestOIDCJWTFileIsReReadAndBeatsEnv(t *testing.T) {
+	useMem(t)
+	t.Setenv("INFISICAL_JWT", "from-env")
+	dir := t.TempDir()
+	t.Setenv("TOKDIR", dir)
+	path := filepath.Join(dir, "token")
+	if err := os.WriteFile(path, []byte("first\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a, err := Authenticator(config.Context{Name: "k8s", Auth: config.Auth{Method: config.AuthOIDC, IdentityID: "mi", JWTFile: "$TOKDIR/token"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, v := oidcJWT(t, a); v != "first" {
+		t.Fatalf("jwt = %q", v)
+	}
+	_ = os.WriteFile(path, []byte("rotated"), 0o600)
+	if _, v := oidcJWT(t, a); v != "rotated" {
+		t.Fatalf("jwt = %q, want the rotated file", v)
+	}
+	_ = os.Remove(path)
+	if _, err := a.(*infisical.OIDCAuth).JWT(context.Background()); err == nil || !strings.Contains(err.Error(), "auth.jwtFile") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestOIDCJWTCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	useMem(t)
+	a, err := Authenticator(config.Context{Name: "gh", Auth: config.Auth{Method: config.AuthOIDC, IdentityID: "mi", JWTCommand: "printf ' a.b.c\\n'"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, v := oidcJWT(t, a); v != "a.b.c" {
+		t.Fatalf("jwt = %q", v)
+	}
+	a, _ = Authenticator(config.Context{Name: "gh", Auth: config.Auth{Method: config.AuthOIDC, IdentityID: "mi", JWTCommand: "echo leaked.stdout.token; echo 'gcloud: not logged in' >&2; exit 3"}})
+	_, err = a.(*infisical.OIDCAuth).JWT(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "not logged in") || strings.Contains(err.Error(), "leaked") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestNeedsStoredSecret(t *testing.T) {
+	for _, tc := range []struct {
+		a    config.Auth
+		want bool
+	}{
+		{config.Auth{Method: config.AuthUniversal}, true},
+		{config.Auth{Method: config.AuthToken}, true},
+		{config.Auth{Method: config.AuthCLI}, false},
+		{config.Auth{Method: config.AuthOIDC}, true},
+		{config.Auth{Method: config.AuthOIDC, JWTFile: "/t"}, false},
+		{config.Auth{Method: config.AuthOIDC, JWTCommand: "x"}, false},
+	} {
+		if got := NeedsStoredSecret(tc.a); got != tc.want {
+			t.Errorf("%+v: %v", tc.a, got)
+		}
+	}
+}
