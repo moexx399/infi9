@@ -114,7 +114,17 @@ func TestMouseDisabled(t *testing.T) {
 
 func TestMetadataCache(t *testing.T) {
 	fake := infisical.NewDemo()
-	dir := t.TempDir()
+	// Not t.TempDir: the ctrl-r refetch below saves the cache from a
+	// background goroutine that may still be writing its .tmp file when the
+	// test ends, and t.TempDir fails on a directory that is not empty.
+	dir, err := os.MkdirTemp("", "infi9-cache-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		time.Sleep(100 * time.Millisecond)
+		_ = os.RemoveAll(dir)
+	})
 	h := start(t, fake, func(o *Options) { o.CacheDir = dir })
 	h.waitFor("api-gateway")
 	cmd(h, "find REDIS")
