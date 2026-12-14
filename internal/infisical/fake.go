@@ -24,6 +24,8 @@ type Fake struct {
 	PAM *FakePAM
 	// Ops holds syncs, rotations, audit logs, access, KMS and scanning data.
 	Ops *FakeOps
+	// Changes holds secret change requests.
+	Changes *FakeChanges
 	// Err, when set, is returned by every call (for error-path tests).
 	Err error
 	// Fail returns an error from one method only (by name).
@@ -252,5 +254,6 @@ func NewDemo() *Fake {
 	}
 	f.addDemoCertsAndPAM(now)
 	f.addDemoOps(now)
+	f.addDemoChanges(now)
 	return f
 }

@@ -56,6 +56,14 @@ func newSecretsView(a *App, p infisical.Project, env, path string) *secretsView 
 		runeAct('-', "Parent folder", v.parent),
 		runeAct('D', "Diff envs", func() { a.push(newEnvDiffView(a, v.project, v.path)) }),
 		runeAct('y', "Dynamic secrets", func() { a.push(newDynamicView(a, v.project, v.env, v.path)) }),
+		runeAct('R', "Change requests", func() { pr := v.project; a.push(newChangesView(a, &pr)) }),
+		runeAct('K', "K8s consumers", func() {
+			if a.opts.Kube == nil {
+				a.flash(colWarn, "kubernetes is not configured")
+				return
+			}
+			a.push(newKubeView(a, &kubeFilter{project: v.project, env: v.env, path: v.path}))
+		}),
 	}
 	for i, e := range p.Environments {
 		if i >= 9 {

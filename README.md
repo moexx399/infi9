@@ -26,15 +26,22 @@
   who has access, the audit log, and a `:pulse` overview.
 - **Start PAM sessions.** `s` on a PAM account hands the terminal to the
   official `infisical pam access` command, like k9s does with `kubectl exec`.
-- **Read-only, with one opt-out-able exception.** infi9 never creates,
+- **Read-only, except for reviews you can switch off.** infi9 never creates,
   updates or deletes secrets, certificates, keys or accounts, and never reads
   certificate private keys, KMS key material, PAM credentials or dynamic
-  secret lease credentials. Its only state-changing call is approving or
-  rejecting a PAM access request, which always asks first and is disabled by
+  secret lease credentials. Its only state-changing calls are reviews:
+  approving or rejecting a PAM access request or a secret change request
+  (never merging it). Both always ask first and are disabled by
   `--readonly` or `readOnly: true`. Starting a PAM session is delegated to
   the Infisical CLI.
 - **k9s extras.** Hotkeys, plugins that shell out with the current
   selection, color skins, mouse support and `:history`.
+- **Change requests.** Secret change requests awaiting approval, with a
+  per-key diff (values hidden until you ask), approve or reject from the
+  terminal.
+- **Kubernetes operator.** Every Infisical operator resource in your
+  cluster, including the new v1beta1 `InfisicalStaticSecret`, with sync
+  status, and which resources sync the folder you are looking at.
 - **Headless health checks.** `infi9 report` for cron and CI (exit codes,
   JSON) and `infi9 status` for the tmux status bar.
 - **Values stay hidden.** Listing never asks Infisical for values
@@ -220,6 +227,66 @@ to the terminal for native text selection.
 Org-wide views (`:find`, `:syncs`, `:rot`, `:expiry`, `:pulse`) skip
 projects the identity cannot read and say how many were skipped.
 
+## Change requests
+
+`:cr` (or `R` in a secrets view) lists secret change requests from approval
+policies: open ones by default (`s` toggles all), with the number of
+`+`creates, `~`updates and `-`deletes, approvals so far versus required, who
+proposed it and the policy. `YOU` marks requests that wait for your review.
+`:cr all` lists every secret project; inside a project it lists that one.
+
+`enter` opens the diff: one row per key with the operation, whether the value
+changes, comment and tag changes, and `stale` when the live secret changed
+after the request was made. The server sends values with the request; infi9
+hashes them to compare and drops them immediately. `v` fetches them again
+and shows old and new values side by side (`v` again hides them; they are
+also dropped when you leave the view). `a` approves and `r` rejects, each
+asking for an optional comment (`esc` cancels). infi9 never merges: merging
+applies the change, so it stays in the web app. Listing and reviewing need a
+user login (Infisical refuses machine identities), and `--readonly` disables
+reviewing.
+
+## Kubernetes operator
+
+`:k8s` lists the [Infisical Kubernetes operator](https://infisical.com/docs/integrations/platforms/kubernetes/overview)'s
+resources in the current kubeconfig context, failures first:
+
+| Kind | API | |
+|---|---|---|
+| `InfisicalStaticSecret` | v1beta1 | syncs folders into Secrets/ConfigMaps (the new CRD) |
+| `InfisicalStaticSecretPush` | v1beta1 | pushes Kubernetes Secrets into Infisical |
+| `InfisicalDynamicSecretLease` | v1beta1 | keeps a dynamic secret lease in a Secret |
+| `InfisicalAuth`, `InfisicalConnection` | v1beta1 | shared auth and instance address (`A` shows/hides them) |
+| `InfisicalSecret`, `InfisicalPushSecret`, `InfisicalDynamicSecret` | v1alpha1 | legacy CRDs, marked deprecated with the replacement |
+
+`STATUS` is `synced`, `failing` (a failed reconcile, with the operator's
+message), `pending` (no status yet, or the spec changed and the operator
+has not caught up) or `stale` (v1beta1 only: no successful sync for three
+refresh intervals plus 5 minutes, so is the operator running?). For the legacy
+CRDs, `LAST SYNC` shows how long the current state has lasted, because they
+do not record sync times. Expired leases count as failing.
+`enter` describes a resource with all its conditions, `o` opens its source
+folder (or dynamic secret) in Infisical, and `K` in a secrets view lists only
+the resources that sync that folder, including recursive sources of a parent
+folder.
+
+infi9 talks to the cluster through `kubectl`, so every kubeconfig auth
+method (EKS, GKE, AKS, OIDC, exec plugins) works. It only ever runs
+`kubectl get` on `secrets.infisical.com` resources; it never reads
+Kubernetes Secrets or ConfigMaps. CRDs that are not installed are skipped.
+
+```yaml
+kubernetes:
+  enabled: true        # include the cluster in :pulse and in report/status
+  context: prod-eks    # kubeconfig context (default: kubectl's current; also --kube-context)
+  namespace: ""        # default: all namespaces
+  kubectl: kubectl     # path to kubectl
+```
+
+With `enabled: true`, `infi9 report` and `infi9 status` also run the
+`kubernetes` check (failing resources are critical, pending or stale ones
+warnings); otherwise name it explicitly: `infi9 status kubernetes`.
+
 ## Reports and the tmux status bar
 
 The same checks run without the UI:
@@ -231,7 +298,8 @@ infi9 report --format json         # for scripts
 infi9 report --window 14d --critical 3d expiry
 ```
 
-Checks: `expiry` (certificates, CAs, universal-auth client secrets),
+Checks: `kubernetes` (operator resources; see below),
+`expiry` (certificates, CAs, universal-auth client secrets),
 `syncs` (secret and certificate syncs), `rotations`, `findings` (unresolved
 secret scanning findings), `gateways` (gateways and relays) and
 `connections` (app connections). The exit code is the worst severity:
@@ -354,6 +422,8 @@ and paths; never values). Delete the directory at any time.
 | ![Access](docs/access.png) | ![Approvals](docs/approvals.png) |
 | ![Findings](docs/findings.png) | ![Gateways](docs/gateways.png) |
 | ![Connections](docs/connections.png) | ![History](docs/history.png) |
+| ![Change requests](docs/changes.png) | ![Change diff](docs/change-diff.png) |
+| ![Kubernetes](docs/k8s.png) | ![InfisicalStaticSecret](docs/k8s-describe.png) |
 
 ## License
 

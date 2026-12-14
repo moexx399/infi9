@@ -17,6 +17,7 @@ import (
 	"github.com/moexx399/infi9/internal/config"
 	"github.com/moexx399/infi9/internal/creds"
 	"github.com/moexx399/infi9/internal/infisical"
+	"github.com/moexx399/infi9/internal/kube"
 	"github.com/moexx399/infi9/internal/report"
 	"github.com/moexx399/infi9/internal/ui"
 	"golang.org/x/term"
@@ -45,9 +46,10 @@ TUI flags:
   --path PATH       secret path to open (default /)
   --refresh DUR     auto-refresh interval, e.g. 30s (default: config, off)
   --demo            explore sample data without an Infisical server
-  --readonly        disable approving/rejecting PAM requests (infi9's only write)
+  --readonly        disable reviews of PAM and change requests (infi9's only writes)
   --no-mouse        leave the mouse to the terminal (native text selection)
   --no-cache        ignore the on-disk metadata cache for this run
+  --kube-context C  kubeconfig context for :k8s (default: kubernetes.context, then kubectl's current)
   --skin NAME       color skin: default, dracula, monokai, nord, solarized-dark
   --debug-log FILE  log API requests (method, path, status, timing; never values)
 
@@ -106,6 +108,7 @@ func runTUI(args []string) error {
 	readOnly := fs.Bool("readonly", false, "")
 	noMouse := fs.Bool("no-mouse", false, "")
 	noCache := fs.Bool("no-cache", false, "")
+	kubeCtx := fs.String("kube-context", "", "")
 	skin := fs.String("skin", "", "")
 	debugLog := fs.String("debug-log", "", "")
 	if err := fs.Parse(args); err != nil {
@@ -163,6 +166,7 @@ func runTUI(args []string) error {
 		StateDir:        report.DefaultCacheDir(),
 		CacheTTL:        cfg.Cache.TTL.Duration,
 	}
+	opts.Kube, opts.KubeInPulse = kubeLister(cfg, *kubeCtx), cfg.Kubernetes.Enabled
 	if cfg.Cache.Enabled && !*noCache {
 		opts.CacheDir = report.DefaultCacheDir()
 	}
@@ -172,6 +176,9 @@ func runTUI(args []string) error {
 
 	if *demo {
 		fake := infisical.NewDemo()
+		// Demo as a user, so change requests and approvals can be tried.
+		fake.Who = infisical.Identity{Kind: "user", ID: "u-dana", Name: "dana@acme.dev", OrgID: fake.Who.OrgID, OrgName: fake.Who.OrgName, OrgSlug: fake.Who.OrgSlug}
+		opts.Kube, opts.KubeInPulse = kube.NewDemo(time.Now()), true
 		opts.Contexts = []config.Context{{Name: "demo", Host: fake.Host(), Auth: config.Auth{Method: "demo"}}}
 		opts.Current = "demo"
 		opts.Connect = func(context.Context, config.Context) (infisical.API, error) { return fake, nil }

@@ -6,6 +6,7 @@ package report
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/moexx399/infi9/internal/infisical"
+	"github.com/moexx399/infi9/internal/kube"
 )
 
 // Severity of an item or check.
@@ -52,10 +54,12 @@ const (
 	CheckFindings    = "findings"
 	CheckGateways    = "gateways"
 	CheckConnections = "connections"
+	CheckKubernetes  = "kubernetes"
 )
 
-// AllChecks lists every check in display order.
-var AllChecks = []string{CheckExpiry, CheckSyncs, CheckRotations, CheckFindings, CheckGateways, CheckConnections}
+// AllChecks lists every check in display order. kubernetes only runs by
+// default when Options.KubeByDefault is set.
+var AllChecks = []string{CheckExpiry, CheckSyncs, CheckRotations, CheckFindings, CheckGateways, CheckConnections, CheckKubernetes}
 
 // Item is one problem (or, for some checks, one healthy object).
 type Item struct {
@@ -99,6 +103,10 @@ type Options struct {
 	OrgID    string
 	Context  string
 	Now      func() time.Time
+	// Kube reads the Infisical operator's resources (kubernetes check).
+	Kube kube.Lister
+	// KubeByDefault includes the kubernetes check when no checks are named.
+	KubeByDefault bool
 }
 
 // Counts returns the number of crit and warn items.
@@ -128,7 +136,11 @@ func Run(ctx context.Context, api infisical.API, o Options) (Report, error) {
 	}
 	checks := o.Checks
 	if len(checks) == 0 {
-		checks = AllChecks
+		for _, c := range AllChecks {
+			if c != CheckKubernetes || (o.KubeByDefault && o.Kube != nil) {
+				checks = append(checks, c)
+			}
+		}
 	}
 	for _, c := range checks {
 		if !contains(AllChecks, c) {
@@ -212,6 +224,8 @@ func (r *runner) check(ctx context.Context, name string) CheckResult {
 		res.Checked, res.Skipped, err = r.gateways(ctx, add)
 	case CheckConnections:
 		res.Checked, res.Skipped, err = r.connections(ctx, add)
+	case CheckKubernetes:
+		res.Checked, res.Skipped, err = r.kubernetes(ctx, add)
 	}
 	for _, it := range problems {
 		r.add(it)
@@ -643,6 +657,36 @@ func (r *runner) connections(ctx context.Context, add func(Item)) (int, []string
 		add(Item{Severity: c.Severity, Kind: c.Conn.App + " connection", Name: c.Conn.Name, Detail: strings.Join(c.Problems, "; "), ID: c.Conn.ID})
 	}
 	return len(list), skipped, err
+}
+
+func (r *runner) kubernetes(ctx context.Context, add func(Item)) (int, []string, error) {
+	if r.o.Kube == nil {
+		return 0, nil, errors.New("kubernetes is not configured")
+	}
+	res, err := kube.Fetch(ctx, r.o.Kube, r.now)
+	if err != nil {
+		return 0, nil, err
+	}
+	var skipped []string
+	for k := range res.Errors {
+		skipped = append(skipped, k)
+	}
+	sort.Strings(skipped)
+	for _, x := range res.Resources {
+		sev := OK
+		switch x.Health {
+		case kube.Failing:
+			sev = Crit
+		case kube.Pending:
+			sev = Warn
+		}
+		var src []string
+		for _, s := range x.Sources {
+			src = append(src, s.String())
+		}
+		add(Item{Severity: sev, Kind: x.Kind.Kind, Name: x.Ref(), Where: strings.Join(src, "; "), Detail: x.Status + ": " + x.Message, At: x.LastSync, ID: x.Key()})
+	}
+	return len(res.Resources), skipped, nil
 }
 
 func contains(list []string, s string) bool {

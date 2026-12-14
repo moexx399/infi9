@@ -13,6 +13,7 @@ import (
 	"github.com/moexx399/infi9/internal/clipboard"
 	"github.com/moexx399/infi9/internal/config"
 	"github.com/moexx399/infi9/internal/infisical"
+	"github.com/moexx399/infi9/internal/kube"
 	"github.com/rivo/tview"
 )
 
@@ -48,6 +49,16 @@ type Options struct {
 	// memory only). CacheTTL is how long cached metadata is used (0 = 5m).
 	CacheDir string
 	CacheTTL time.Duration
+	// Kube reads the Infisical operator's resources; nil disables :k8s.
+	Kube kube.Lister
+	// KubeInPulse adds the cluster to :pulse.
+	KubeInPulse bool
+}
+
+func removed(v view) {
+	if r, ok := v.(interface{ removed() }); ok {
+		r.removed()
+	}
 }
 
 // App is the infi9 TUI.
@@ -356,8 +367,10 @@ func (a *App) pop() {
 		return
 	}
 	a.pages.RemovePage(a.pageName(len(a.stack) - 1))
+	gone := a.stack[len(a.stack)-1]
 	a.stack = a.stack[:len(a.stack)-1]
 	a.pages.SwitchToPage(a.pageName(len(a.stack) - 1))
+	removed(gone)
 	a.show()
 }
 
@@ -368,14 +381,16 @@ func (a *App) replaceTop(v view) {
 		return
 	}
 	a.pages.RemovePage(a.pageName(len(a.stack) - 1))
+	removed(a.stack[len(a.stack)-1])
 	a.stack = a.stack[:len(a.stack)-1]
 	a.push(v)
 }
 
 // resetStack replaces the stack; only the top view is activated.
 func (a *App) resetStack(vs ...view) {
-	for i := range a.stack {
+	for i, old := range a.stack {
 		a.pages.RemovePage(a.pageName(i))
+		removed(old)
 	}
 	a.stack = nil
 	for i, v := range vs {
@@ -553,6 +568,8 @@ var commands = []struct {
 	{[]string{"gateways", "gw", "relays"}, "Gateways and relays with health"},
 	{[]string{"connections", "conns", "conn"}, "App connections and what depends on them"},
 	{[]string{"history", "hist"}, "Recently visited places and commands"},
+	{[]string{"cr", "changes", "changerequests"}, "Secret change requests (approval workflows)"},
+	{[]string{"k8s", "kube", "operator"}, "Infisical operator resources in Kubernetes (InfisicalStaticSecret, …)"},
 	{[]string{"help", "h"}, "Key bindings"},
 	{[]string{"q", "quit", "q!", "exit"}, "Quit"},
 }
@@ -597,6 +614,19 @@ func (a *App) runCommand(line string) {
 		a.push(newHistoryView(a))
 	case a.api == nil:
 		a.flash(colWarn, "not connected; pick a context with :ctx")
+	case is("cr", "changes", "changerequests"):
+		if a.project != nil && isSecretProject(*a.project) && arg != "all" {
+			pr := *a.project
+			a.push(newChangesView(a, &pr))
+		} else {
+			a.push(newChangesView(a, nil))
+		}
+	case is("k8s", "kube", "operator"):
+		if a.opts.Kube == nil {
+			a.flash(colWarn, "kubernetes is not configured")
+			return
+		}
+		a.push(newKubeView(a, nil))
 	case is("gateways", "gw", "relays"):
 		a.push(newGatewaysView(a))
 	case is("connections", "conns", "conn"):

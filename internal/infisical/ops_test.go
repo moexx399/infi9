@@ -241,3 +241,66 @@ func TestNetworkEndpoints(t *testing.T) {
 		t.Fatal("direct heartbeat ignored")
 	}
 }
+
+func TestChangeRequestsClient(t *testing.T) {
+	var reviewBody string
+	var reviews atomic.Int32
+	detail := map[string]any{"approval": map[string]any{
+		"id": "cr1", "slug": "x", "status": "open", "environment": "prod", "secretPath": "/",
+		"policy":    map[string]any{"name": "p", "approvals": 2, "approvers": []map[string]any{{"userId": "u1", "email": "a@x"}}},
+		"reviewers": []map[string]any{{"userId": "u2", "status": "approved", "comment": "ok"}},
+		"commits": []map[string]any{
+			{"op": "update", "secretKey": "A", "secretValue": "new-secret", "secretValueHidden": false,
+				"secretVersion": map[string]any{"id": "v", "version": 1, "secretKey": "A", "secretValue": "old-secret", "secretValueHidden": false},
+				"secret":        map[string]any{"id": "s", "version": 2, "secretKey": "A", "secretValue": "live-secret", "secretValueHidden": false}},
+			{"op": "update", "secretKey": "B", "secretValue": "same", "secretVersion": map[string]any{"version": 1, "secretKey": "B", "secretValue": "same"}},
+		},
+	}}
+	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/secret-approval-requests":
+			if r.URL.Query().Get("projectId") != "p1" || r.URL.Query().Get("status") != "open" {
+				t.Errorf("query = %v", r.URL.Query())
+			}
+			writeJSON(w, 200, map[string]any{"approvals": []map[string]any{{"id": "cr1", "status": "open", "commits": []map[string]any{{"op": "update"}}}}, "totalCount": 1})
+		case r.URL.Path == "/api/v1/secret-approval-requests/cr1" && r.Method == http.MethodGet:
+			writeJSON(w, 200, detail)
+		case r.URL.Path == "/api/v1/secret-approval-requests/cr1/review":
+			reviews.Add(1)
+			b, _ := io.ReadAll(r.Body)
+			reviewBody = string(b)
+			writeJSON(w, 500, map[string]any{"message": "boom"})
+		default:
+			routeNotFound(w, r)
+		}
+	}), nil)
+	ctx := context.Background()
+	list, err := c.ListChangeRequests(ctx, "p1", "open")
+	if err != nil || len(list) != 1 || list[0].Commits[0].Op != "update" {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+	cr, err := c.GetChangeRequest(ctx, "cr1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := cr.Commits[0], cr.Commits[1]
+	if a.Value != "" || a.Base.Value != "" || a.Secret.Value != "" {
+		t.Fatal("values must be stripped")
+	}
+	if !a.ValueChanged() || b.ValueChanged() || !a.Stale() || b.Stale() {
+		t.Fatalf("changed/stale: a=%v/%v b=%v/%v", a.ValueChanged(), a.Stale(), b.ValueChanged(), b.Stale())
+	}
+	if ok, no := cr.Approvals(); ok != 1 || no != 0 || cr.State() != "open" {
+		t.Fatalf("approvals %d %d %s", ok, no, cr.State())
+	}
+	cr, _ = c.GetChangeRequest(ctx, "cr1", true)
+	if cr.Commits[0].Value != "new-secret" || cr.Commits[0].Base.Value != "old-secret" {
+		t.Fatal("withValues must keep values")
+	}
+	if err := c.ReviewChangeRequest(ctx, "cr1", false, "nope"); err == nil || reviews.Load() != 1 {
+		t.Fatalf("review: %v, %d posts (must not retry)", err, reviews.Load())
+	}
+	if !strings.Contains(reviewBody, `"status":"rejected"`) || !strings.Contains(reviewBody, `"comment":"nope"`) {
+		t.Fatalf("body = %s", reviewBody)
+	}
+}

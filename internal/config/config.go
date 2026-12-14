@@ -71,6 +71,16 @@ type Context struct {
 	TLS      TLS  `yaml:"tls,omitempty"`
 }
 
+// KubernetesConfig points infi9 at a cluster running the Infisical operator.
+type KubernetesConfig struct {
+	// Enabled adds the cluster to :pulse and to report/status by default.
+	// :k8s works either way.
+	Enabled   bool   `yaml:"enabled,omitempty"`
+	Kubectl   string `yaml:"kubectl,omitempty"`   // default "kubectl"
+	Context   string `yaml:"context,omitempty"`   // kubeconfig context; default: current
+	Namespace string `yaml:"namespace,omitempty"` // default: all namespaces
+}
+
 // CacheConfig controls the on-disk metadata cache.
 type CacheConfig struct {
 	Enabled bool     `yaml:"enabled,omitempty"`
@@ -114,9 +124,10 @@ type Config struct {
 	Mouse *bool `yaml:"mouse,omitempty"`
 	// Cache persists project and key-name metadata (never values) on disk
 	// so startup and :find are fast. Off by default.
-	Cache    CacheConfig `yaml:"cache,omitempty"`
-	Plugins  []Plugin    `yaml:"plugins,omitempty"`
-	Contexts []Context   `yaml:"contexts"`
+	Cache      CacheConfig      `yaml:"cache,omitempty"`
+	Kubernetes KubernetesConfig `yaml:"kubernetes,omitempty"`
+	Plugins    []Plugin         `yaml:"plugins,omitempty"`
+	Contexts   []Context        `yaml:"contexts"`
 
 	path string
 }

@@ -68,6 +68,10 @@ type API interface {
 	ListOrgIdentities(ctx context.Context, orgID string) ([]OrgIdentity, error)
 	ListClientSecrets(ctx context.Context, identityID string) ([]ClientSecret, error)
 
+	// Secret change requests (approval workflows).
+	ListChangeRequests(ctx context.Context, projectID, status string) ([]ChangeRequest, error)
+	GetChangeRequest(ctx context.Context, id string, withValues bool) (ChangeRequest, error)
+
 	// Networking and credentials (organization-wide).
 	ListGateways(ctx context.Context) ([]Gateway, error)
 	ListRelays(ctx context.Context) ([]Relay, error)
@@ -88,6 +92,9 @@ type API interface {
 type Writer interface {
 	// DecidePamAccessRequest approves or rejects a PAM access request.
 	DecidePamAccessRequest(ctx context.Context, requestID string, approve bool, comment string) error
+	// ReviewChangeRequest approves or rejects a secret change request. It
+	// never merges: applying the change stays in the web app.
+	ReviewChangeRequest(ctx context.Context, id string, approve bool, comment string) error
 }
 
 // Identity is who the client is authenticated as.

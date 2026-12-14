@@ -79,6 +79,8 @@ func newHelpView(a *App) *helpView {
 	key(":access", "Users, groups and identities in the project (m on a project); r roles")
 	key(":identities", "Machine identities; enter shows universal-auth client secrets")
 	key(":pulse", "One-screen health overview")
+	key(":cr / R", "Secret change requests: enter shows the diff (values hidden; v shows them), a approves, r rejects. Never merges")
+	key(":k8s / K", "Infisical operator resources (InfisicalStaticSecret, …Push, …DynamicSecretLease, Auth, Connection, legacy v1alpha1); K in secrets shows who syncs this folder; o opens the source")
 	key(":gateways", "Gateways and relays: unreachable or never registered")
 	key(":connections", "App connections: failed credential rotation, dead gateway, failing syncs/rotations using them")
 	key(":history", "Recent places and commands; ↑/↓ in the command bar recalls commands")
@@ -86,7 +88,7 @@ func newHelpView(a *App) *helpView {
 
 	section("PAM approvals")
 	key("A / :approvals", "Requests waiting for you; a approves, r rejects (asks for a comment)")
-	key("", "This is infi9's only write. --readonly or readOnly: true disables it.")
+	key("", "Reviews (here and in :cr) are infi9's only writes. --readonly or readOnly: true disables them.")
 
 	if len(a.plugins) > 0 || len(a.hotkeys) > 0 {
 		section("Your hotkeys and plugins")

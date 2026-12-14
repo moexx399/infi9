@@ -22,6 +22,14 @@ type tableView struct {
 	static    func() []row
 	afterLoad func()
 	onShow    func()
+	// onHide runs when the view leaves the stack (drop revealed values).
+	onHide func()
+}
+
+func (v *tableView) removed() {
+	if v.onHide != nil {
+		v.onHide()
+	}
 }
 
 func newTableView(a *App, name, title string) *tableView {

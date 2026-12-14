@@ -14,6 +14,7 @@ import (
 
 	"github.com/moexx399/infi9/internal/config"
 	"github.com/moexx399/infi9/internal/infisical"
+	"github.com/moexx399/infi9/internal/kube"
 	"github.com/moexx399/infi9/internal/report"
 )
 
@@ -21,13 +22,15 @@ const reportUsage = `Usage:
   infi9 report [CHECK...] [flags]   run health checks and print a report
   infi9 status [CHECK...] [flags]   one-line status for tmux and other status bars
 
-Checks: expiry, syncs, rotations, findings, gateways, connections (default: all)
+Checks: expiry, syncs, rotations, findings, gateways, connections, kubernetes
+(default: all; kubernetes only with kubernetes.enabled in the config)
 
 Flags:
   --context NAME     context to use (default: current)
   --window DUR       expiry warning window, e.g. 30d, 72h (default 30d)
   --critical DUR     expiry critical window (default 7d)
   --demo             run against the built-in demo data
+  --kube-context C   kubeconfig context for the kubernetes check
 report only:
   --format FMT       text (default) or json
   --verbose          also list healthy items
@@ -57,7 +60,7 @@ type reportFlags struct {
 	ctxName, window, crit, format string
 	demo, verbose, exitZero       bool
 	cache                         time.Duration
-	label                         string
+	label, kubeCtx                string
 }
 
 func newReportFlags(name, defFormat string) *reportFlags {
@@ -72,6 +75,7 @@ func newReportFlags(name, defFormat string) *reportFlags {
 	f.fs.BoolVar(&f.exitZero, "exit-zero", false, "")
 	f.fs.DurationVar(&f.cache, "cache", 5*time.Minute, "")
 	f.fs.StringVar(&f.label, "label", "infi9", "")
+	f.fs.StringVar(&f.kubeCtx, "kube-context", "", "")
 	return f
 }
 
@@ -88,6 +92,19 @@ func (f *reportFlags) parse(args []string) ([]string, error) {
 		checks = append(checks, f.fs.Arg(0))
 		args = f.fs.Args()[1:]
 	}
+}
+
+// kubeFor returns the cluster reader for reports and whether the
+// kubernetes check runs by default.
+func kubeFor(f *reportFlags) (kube.Lister, bool) {
+	if f.demo {
+		return kube.NewDemo(time.Now()), true
+	}
+	cfg, err := config.Load(config.DefaultPath())
+	if err != nil {
+		return nil, false
+	}
+	return kubeLister(cfg, f.kubeCtx), cfg.Kubernetes.Enabled
 }
 
 // reportTarget resolves the API, org and context name for headless runs.
@@ -156,6 +173,7 @@ func runReport(args []string, stdout io.Writer) (int, error) {
 		return 3, err
 	}
 	o.OrgID, o.Context = org, name
+	o.Kube, o.KubeByDefault = kubeFor(f)
 	r, err := report.Run(ctx, api, o)
 	if err != nil {
 		return 3, err
@@ -212,6 +230,7 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 			return report.Report{}, err
 		}
 		o.OrgID, o.Context = org, name
+		o.Kube, o.KubeByDefault = kubeFor(f)
 		return report.Run(ctx, api, o)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)

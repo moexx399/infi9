@@ -12,6 +12,7 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/moexx399/infi9/internal/infisical"
+	"github.com/moexx399/infi9/internal/kube"
 	"github.com/moexx399/infi9/internal/report"
 	"github.com/rivo/tview"
 )
@@ -737,6 +738,53 @@ func newPulseView(a *App) *tableView {
 			}
 			addLine(line{key: "4rot", area: "Rotations", status: fmt.Sprintf("%d failed of %d", failed, total), color: color})
 		})
+		if a.who.Kind == "user" {
+			run(func() {
+				open, mine, err := changesWaiting(ctx, api, ps, a.who.ID)
+				if err != nil {
+					addLine(line{key: "9cr", area: "Change requests", status: "not readable", color: colDim})
+					return
+				}
+				color := colOK
+				if mine > 0 {
+					color = colWarn
+				}
+				addLine(line{key: "9cr", area: "Change requests", status: fmt.Sprintf("%d open, %d waiting for your review", open, mine), color: color})
+			})
+		}
+		if a.opts.Kube != nil && a.opts.KubeInPulse {
+			run(func() {
+				res, err := kube.Fetch(ctx, a.opts.Kube, time.Now())
+				if err != nil {
+					addLine(line{key: "9k8s", area: "Kubernetes", status: "not readable", detail: oneLine(err.Error(), 60), color: colDim})
+					return
+				}
+				var failing, pending, deprecated int
+				for _, r := range res.Resources {
+					switch r.Health {
+					case kube.Failing:
+						failing++
+					case kube.Pending:
+						pending++
+					}
+					if r.Kind.Deprecated != "" {
+						deprecated++
+					}
+				}
+				color := colOK
+				if pending > 0 {
+					color = colWarn
+				}
+				if failing > 0 {
+					color = colErr
+				}
+				detail := pick(res.Context, "current context")
+				if deprecated > 0 {
+					detail += fmt.Sprintf(", %d on deprecated CRDs", deprecated)
+				}
+				addLine(line{key: "9k8s", area: "Kubernetes", status: fmt.Sprintf("%d failing, %d pending/stale of %d", failing, pending, len(res.Resources)), detail: detail, color: color})
+			})
+		}
 		run(func() {
 			gws, _, err := report.Gateways(ctx, api, time.Now())
 			if err != nil {
@@ -861,6 +909,10 @@ func newPulseView(a *App) *tableView {
 					opens[l.key] = func() { a.push(newGatewaysView(a)) }
 				case l.key == "8conn":
 					opens[l.key] = func() { a.push(newConnectionsView(a)) }
+				case l.key == "9cr":
+					opens[l.key] = func() { a.push(newChangesView(a, nil)) }
+				case l.key == "9k8s":
+					opens[l.key] = func() { a.push(newKubeView(a, nil)) }
 				}
 			}
 			v.t.setRows(rows)

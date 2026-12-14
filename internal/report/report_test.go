@@ -34,7 +34,7 @@ func find(r Report, check, name string) (Item, bool) {
 
 func TestRunDemo(t *testing.T) {
 	r := demoRun(t)
-	if r.Severity != Crit || len(r.Checks) != len(AllChecks) {
+	if r.Severity != Crit || len(r.Checks) != len(AllChecks)-1 {
 		t.Fatalf("severity %v, %d checks", r.Severity, len(r.Checks))
 	}
 	want := map[string]Severity{

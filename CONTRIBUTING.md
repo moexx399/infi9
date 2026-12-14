@@ -12,9 +12,10 @@ TUI tests drive the app through `tcell.SimulationScreen` against
 snapshots of the screen (used for the README screenshots).
 
 infi9 is read-only by design. `internal/infisical.API` must only read; the
-single state-changing call (approving/rejecting a PAM access request) lives
-on the separate `Writer` interface, never retries, always asks the user
-first and is disabled by read-only mode. Adding another write needs a
+only state-changing calls (approving/rejecting a PAM access request or a
+secret change request; never merging) live on the separate `Writer`
+interface, never retry, always ask the user first and are disabled by
+read-only mode. Adding another write needs a
 deliberate decision. Never add calls that read private keys, KMS key
 material, PAM credentials or dynamic secret lease credentials.
 
