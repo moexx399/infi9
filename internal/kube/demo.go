@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync/atomic"
 	"time"
 )
 
@@ -13,15 +14,18 @@ type Fake struct {
 	Lists   map[string][]map[string]any // by Kind
 	Missing map[string]bool
 	Err     error
-	Calls   int
+	calls   atomic.Int32
 }
+
+// Calls returns how many lists were served (safe for concurrent use).
+func (f *Fake) Calls() int { return int(f.calls.Load()) }
 
 // Context implements Lister.
 func (f *Fake) Context() string { return f.Ctx }
 
 // List implements Lister.
 func (f *Fake) List(_ context.Context, k Kind) ([]byte, error) {
-	f.Calls++
+	f.calls.Add(1)
 	if f.Err != nil {
 		return nil, f.Err
 	}
