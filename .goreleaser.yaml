@@ -30,9 +30,7 @@ release:
   github:
     owner: moexx399
     name: infi9
-  # Publishing is not switched on yet: releases are created as drafts.
-  # Set to false (and flip skip_upload below) for the first real release.
-  draft: true
+  draft: false
 
 checksum:
   name_template: checksums.txt
@@ -47,8 +45,7 @@ scoops:
     description: k9s-style terminal UI for Infisical (read-only)
     license: Apache-2.0
     directory: bucket
-    # Not publishing yet. Set to false to push the manifest to the bucket.
-    skip_upload: true
+    skip_upload: false
     commit_author:
       name: goreleaserbot
       email: bot@goreleaser.com
@@ -63,8 +60,7 @@ homebrew_casks:
     binaries: [infi9]
     homepage: https://github.com/moexx399/infi9
     description: k9s-style terminal UI for Infisical (read-only)
-    # Not publishing yet. Set to false to push the cask to the tap.
-    skip_upload: true
+    skip_upload: false
     repository:
       owner: moexx399
       name: homebrew-tap

@@ -60,7 +60,24 @@
 
 ## Install
 
-Releases are not published yet. Build from source (Go 1.26+):
+Homebrew (macOS, Linux):
+
+```bash
+brew tap moexx399/tap
+brew trust --cask moexx399/tap/infi9   # Homebrew 6+ requires trusting non-official taps
+brew install --cask infi9
+```
+
+Scoop (Windows):
+
+```powershell
+scoop bucket add moexx399 https://github.com/moexx399/scoop-bucket
+scoop install moexx399/infi9
+```
+
+Or download an archive from the
+[releases page](https://github.com/moexx399/infi9/releases), or build from
+source (Go 1.26+):
 
 ```bash
 go install github.com/moexx399/infi9/cmd/infi9@latest

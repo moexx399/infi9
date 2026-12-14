@@ -32,15 +32,11 @@ label.
 
 ## Releasing
 
-Publishing is switched off for now: `release.yml` only runs by hand and
-produces snapshot archives as a workflow artifact. To turn on real releases:
-
-1. In `.goreleaser.yaml`, set `release.draft` and both `skip_upload` keys to `false`.
-2. In `.github/workflows/release.yml`, uncomment the `push: tags` trigger.
-3. Add the `HOMEBREW_TAP_GITHUB_TOKEN` secret (contents:write on
-   `moexx399/homebrew-tap` and `moexx399/scoop-bucket`).
-
-Then each release is:
+Pushing a `v*` tag runs `release.yml`: GoReleaser publishes the GitHub
+release, the Homebrew cask (`moexx399/homebrew-tap`) and the Scoop manifest
+(`moexx399/scoop-bucket`), using the `HOMEBREW_TAP_GITHUB_TOKEN` secret
+(contents:write on both repos). Running the workflow by hand builds a
+snapshot instead. Each release is:
 
 ```bash
 go run github.com/miniscruff/changie@v1.26.0 batch auto

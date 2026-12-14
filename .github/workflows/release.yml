@@ -1,17 +1,11 @@
 name: release
 
-# Not publishing yet. Until then this workflow only runs by hand and builds a
-# snapshot: archives are attached to the workflow run, nothing is uploaded to
-# GitHub Releases, the Homebrew tap or the Scoop bucket.
-#
-# To start publishing (see CONTRIBUTING.md):
-#   1. uncomment the tag trigger below,
-#   2. set release.draft and both skip_upload keys in .goreleaser.yaml to false,
-#   3. add the HOMEBREW_TAP_GITHUB_TOKEN (and optionally SCOOP_BUCKET_GITHUB_TOKEN) secrets.
+# Pushing a v* tag publishes the release, the Homebrew cask and the Scoop
+# manifest. Running it by hand builds a snapshot attached to the workflow run.
 on:
   workflow_dispatch:
-  # push:
-  #   tags: ["v*"]
+  push:
+    tags: ["v*"]
 
 permissions:
   contents: write
