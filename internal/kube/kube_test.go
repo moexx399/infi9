@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -102,9 +103,12 @@ func TestExpiredLeaseAndPendingGeneration(t *testing.T) {
 }
 
 func TestKubectlArgsAndErrors(t *testing.T) {
+	var mu sync.Mutex // Fetch lists kinds concurrently
 	var got []string
 	kc := &Kubectl{KubeCtx: "prod", Run: func(_ context.Context, name string, args ...string) ([]byte, []byte, error) {
+		mu.Lock()
 		got = append([]string{name}, args...)
+		mu.Unlock()
 		if strings.Contains(strings.Join(args, " "), "infisicalsecrets.") {
 			return nil, []byte("error: the server doesn't have a resource type \"infisicalsecrets\"\n"), errors.New("exit 1")
 		}
