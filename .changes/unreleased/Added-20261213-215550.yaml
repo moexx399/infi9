@@ -1,3 +1,0 @@
-kind: Added
-body: 'infi9 status: a one-line summary for the tmux status bar (or any status bar with --format plain), cached for 5 minutes so frequent polling stays cheap.'
-time: 2026-12-13T21:55:50.739827586-06:00

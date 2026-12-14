@@ -1,3 +1,0 @@
-kind: Fixed
-body: Typing a complete command such as :pam no longer runs a longer autocomplete suggestion instead.
-time: 2026-12-13T20:06:20.422627472-06:00

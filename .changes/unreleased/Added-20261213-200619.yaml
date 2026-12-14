@@ -1,3 +1,0 @@
-kind: Added
-body: 'Privileged Access Manager projects: accounts with launch readiness, health and access guards, folders and sessions (:pam, :pf, :sessions). Never reads PAM credentials.'
-time: 2026-12-13T20:06:19.999319401-06:00

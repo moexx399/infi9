@@ -1,3 +1,0 @@
-kind: Added
-body: 'infi9 report: run the health checks (expiry, syncs, rotations, findings, gateways, connections) without the UI, as text or JSON, with exit codes for cron and CI (0 ok, 1 warning, 2 critical, 3 unknown).'
-time: 2026-12-13T21:55:49.256649165-06:00

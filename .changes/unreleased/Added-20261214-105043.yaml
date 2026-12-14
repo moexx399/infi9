@@ -1,3 +1,0 @@
-kind: Added
-body: 'Kubernetes operator view (:k8s, K in a secrets view): InfisicalStaticSecret, InfisicalStaticSecretPush, InfisicalDynamicSecretLease, InfisicalAuth and InfisicalConnection (v1beta1) plus the deprecated v1alpha1 CRDs, with sync health, stale detection and jumping to the source folder. Read via kubectl get only; never reads Kubernetes Secrets. Also in :pulse and as the kubernetes report/status check.'
-time: 2026-12-14T10:50:43.463532158-06:00

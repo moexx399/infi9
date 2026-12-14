@@ -1,3 +1,0 @@
-kind: Added
-body: 'Secret change requests (:cr, R in a secrets view): open requests across projects with what you still need to review, a per-key diff (values hashed and dropped; v shows them on demand) with stale detection, and approve/reject with a comment. infi9 never merges.'
-time: 2026-12-14T10:50:41.974747335-06:00

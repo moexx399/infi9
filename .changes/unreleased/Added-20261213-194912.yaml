@@ -1,3 +1,0 @@
-kind: Added
-body: 'Read-only k9s-style TUI for Infisical: contexts for Infisical Cloud (US/EU) and self-hosted instances, projects → environments → folders/secrets drill-down, regex filter, on-demand reveal/copy, describe, cross-environment compare, secret imports, tags and .env/JSON/YAML export.'
-time: 2026-12-13T19:49:12.85415909-06:00

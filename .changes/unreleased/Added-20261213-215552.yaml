@@ -1,3 +1,0 @@
-kind: Added
-body: 'Gateways and relays (:gateways) and app connections (:connections) with health: unreachable gateways, failed credential rotation and failing syncs or rotations using a connection. Both also appear in :pulse.'
-time: 2026-12-13T21:55:52.231270987-06:00
