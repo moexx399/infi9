@@ -63,6 +63,21 @@ func (c *Clipboard) Copy(value string) (m Method, cleared bool, err error) {
 	return "", false, err
 }
 
+// CopyPlain puts non-secret text (e.g. a diagram) on the clipboard without
+// scheduling an auto-clear.
+func (c *Clipboard) CopyPlain(value string) (m Method, err error) {
+	if c.write != nil {
+		if err = c.write(value); err == nil {
+			return System, nil
+		}
+	}
+	if c.osc52 != nil {
+		c.osc52([]byte(value))
+		return OSC52, nil
+	}
+	return "", err
+}
+
 func (c *Clipboard) scheduleClear(value string) {
 	if c.clearAfter <= 0 {
 		return

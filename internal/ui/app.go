@@ -570,7 +570,7 @@ var commands = []struct {
 	{[]string{"history", "hist"}, "Recently visited places and commands"},
 	{[]string{"cr", "changes", "changerequests"}, "Secret change requests (approval workflows)"},
 	{[]string{"k8s", "kube", "operator"}, "Kubernetes resources using Infisical (operator, External Secrets, cert-manager)"},
-	{[]string{"xray", "tree"}, "A namespace's Infisical flows as a tree, down to the pods (:xray NAMESPACE)"},
+	{[]string{"xray", "tree"}, "A namespace's Infisical flows as a flowchart, down to the pods (:xray NAMESPACE)"},
 	{[]string{"help", "h"}, "Key bindings"},
 	{[]string{"q", "quit", "q!", "exit"}, "Quit"},
 }

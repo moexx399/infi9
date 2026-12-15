@@ -2,6 +2,7 @@ package ui
 
 import (
 	"errors"
+	"github.com/moexx399/infi9/internal/clipboard"
 	"strings"
 	"testing"
 	"time"
@@ -275,28 +276,76 @@ func TestKubernetesTemplatesAndXray(t *testing.T) {
 	h.snapshot("k8s-template")
 	h.key(tcell.KeyEscape)
 
-	// t opens the namespace tree of the selected resource.
+	// t opens the namespace flowchart of the selected resource.
 	h.typ("t")
-	h.waitFor("Xray(prod-eks · api)")
-	h.waitFor("Namespace api")
-	for _, want := range []string{"Connection infisical-system/infisical", "Auth api/infisical-auth", "StaticSecret api/api-gateway-env",
-		"Secret api/api-gateway-env", "ExternalSecret api/gateway-config", "Secret api/gateway-config", "Deployment api/gateway",
-		"2/2 ready", "Deployment api/worker", "CrashLoopBackOff", "ClusterExternalSecret registry-pull-secret", "↑ shown above",
-		"template 2 key(s) from DATABASE_URL, REDIS_URL", "PKI ClusterIssuer infisical-pki"} {
-		h.waitFor(want)
+	h.waitFor("Xray(prod-eks · api · flow)")
+	// Boxes, left to right: the top row is the operator → ESO template chain.
+	h.waitFor("│ Connection")
+	txt := h.text()
+	row := ""
+	for _, l := range strings.Split(txt, "\n") {
+		if strings.Contains(l, "│ Connection") {
+			row = l
+		}
+	}
+	for _, want := range []string{"Connection", "──▶│ Auth", "──▶│ StaticSecret", "──▶┆ Secret"} {
+		if !strings.Contains(row, want) {
+			t.Fatalf("top row lacks %q:\n%s", want, row)
+		}
+	}
+	if strings.Contains(txt, "hunter2") || strings.Contains(txt, "some-other-secret") {
+		t.Fatal("chart shows a literal env value or an unrelated Secret")
 	}
 	h.snapshot("xray")
-	if strings.Contains(h.text(), "hunter2") || strings.Contains(h.text(), "some-other-secret") {
-		t.Fatal("tree shows a literal env value or an unrelated Secret")
-	}
-	// Navigate to the ExternalSecret and describe it.
-	for i := 0; i < 40 && !strings.Contains(h.selectedLine(), "ExternalSecret api/gateway-config"); i++ {
-		h.key(tcell.KeyDown)
+	// Walk right along the edges: Auth → StaticSecret → Secret → ExternalSecret.
+	for i := 0; i < 4; i++ {
+		h.key(tcell.KeyRight)
 	}
 	h.key(tcell.KeyEnter)
 	h.waitFor("ExternalSecret(api/gateway-config)")
+	h.waitFor("TEMPLATE")
 	h.key(tcell.KeyEscape)
-	h.waitFor("Xray(prod-eks · api)")
+	h.waitFor("Xray(prod-eks · api · flow)")
+	// Two more steps right: its Secret, then the Deployment using it (off
+	// screen at first: the chart scrolls to it).
+	h.key(tcell.KeyRight)
+	h.key(tcell.KeyRight)
+	h.waitFor("api/gateway")
+	h.waitFor("2/2 ready")
+	h.snapshot("xray-scrolled")
+
+	// m copies Mermaid source.
+	copied := make(chan string, 1)
+	h.app.tv.QueueUpdateDraw(func() {
+		h.app.clip = clipboard.NewOSC52Only(func(b []byte) { copied <- string(b) })
+	})
+	h.typ("m")
+	select {
+	case src := <-copied:
+		if !strings.HasPrefix(src, "flowchart LR") || !strings.Contains(src, "-->") || !strings.Contains(src, "api/gateway-config") {
+			t.Fatalf("mermaid = %s", src)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("nothing copied")
+	}
+	h.waitFor("as Mermaid")
+
+	// v switches to the tree, keeping the selection.
+	h.typ("v")
+	h.waitFor("Xray(prod-eks · api · tree)")
+	h.waitFor("Namespace api")
+	for _, want := range []string{"Connection infisical-system/infisical", "Auth api/infisical-auth", "StaticSecret api/api-gateway-env",
+		"Secret api/api-gateway-env", "ExternalSecret api/gateway-config", "Secret api/gateway-config", "Deployment api/gateway",
+		"Deployment api/worker", "CrashLoopBackOff", "ClusterExternalSecret registry-pull-secret", "↑ shown above",
+		"template 2 key(s) from DATABASE_URL, REDIS_URL", "PKI ClusterIssuer infisical-pki"} {
+		h.waitFor(want)
+	}
+	if !strings.Contains(h.selectedLine(), "Deployment api/gateway") {
+		t.Fatalf("selection not kept: %q", h.selectedLine())
+	}
+	h.snapshot("xray-tree")
+	h.typ("v")
+	h.waitFor("Xray(prod-eks · api · flow)")
 
 	// :xray without a namespace lists them.
 	cmd(h, "xray")
@@ -307,11 +356,11 @@ func TestKubernetesTemplatesAndXray(t *testing.T) {
 	h.typ("billing")
 	h.key(tcell.KeyEnter)
 	h.key(tcell.KeyEnter)
-	h.waitFor("Xray(prod-eks · billing)")
-	h.waitFor("Deployment billing/billing-api")
+	h.waitFor("Xray(prod-eks · billing · flow)")
+	h.waitFor("billing/billing-env")
+	h.key(tcell.KeyEnd) // the right-most box; the chart scrolls to it
+	h.waitFor("billing/billing-api")
 	h.waitFor("CreateContainerConfigError")
-	h.waitFor("Secret billing/billing-env")
-	h.waitFor("from a failing resource")
 }
 
 func TestXrayWithoutPodAccess(t *testing.T) {
@@ -321,8 +370,9 @@ func TestXrayWithoutPodAccess(t *testing.T) {
 	h.waitFor("api-gateway")
 	cmd(h, "xray api")
 	h.waitFor("pods not readable, workloads not shown")
-	h.waitFor("Secret api/gateway-config")
-	if strings.Contains(h.text(), "Deployment api/gateway") {
+	h.key(tcell.KeyEnd)
+	h.waitFor("api/gateway-config")
+	if strings.Contains(h.text(), "Deployment") {
 		t.Fatal("workloads without pod access")
 	}
 }

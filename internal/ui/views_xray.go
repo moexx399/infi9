@@ -13,13 +13,17 @@ import (
 	"github.com/rivo/tview"
 )
 
-// xrayView draws one namespace's Infisical flows as a tree (like k9s
-// :xray): connection → auth → InfisicalStaticSecret → Secret →
-// ExternalSecret (template) → Secret → Deployment, plus External Secrets
-// stores and cert-manager issuers.
+// xrayView draws one namespace's Infisical flows: by default as a
+// left-to-right flowchart (connection → auth → InfisicalStaticSecret →
+// Secret → ExternalSecret template → Secret → Deployment, plus External
+// Secrets stores and cert-manager issuers), or as a tree (v toggles).
 type xrayView struct {
 	a      *App
 	ns     string
+	pages  *tview.Pages
+	flow   *flowCanvas
+	tree   bool // tree mode
+	graph  *kube.Graph
 	tv     *tview.TreeView
 	acts   []action
 	nodes  map[*tview.TreeNode]*kube.Node
@@ -32,7 +36,10 @@ type xrayView struct {
 }
 
 func newXrayView(a *App, ns string) *xrayView {
-	v := &xrayView{a: a, ns: ns, tv: tview.NewTreeView(), nodes: map[*tview.TreeNode]*kube.Node{}, texts: map[*tview.TreeNode][2]string{}}
+	v := &xrayView{a: a, ns: ns, tv: tview.NewTreeView(), nodes: map[*tview.TreeNode]*kube.Node{}, texts: map[*tview.TreeNode][2]string{},
+		pages: tview.NewPages(), flow: newFlowCanvas()}
+	v.pages.AddPage("flow", v.flow, true, true)
+	v.pages.AddPage("tree", v.tv, true, false)
 	// Color tags would override the cursor's foreground, so the selected
 	// line is shown as plain text (black on aqua, like table rows).
 	v.tv.SetChangedFunc(v.highlight)
@@ -43,6 +50,9 @@ func newXrayView(a *App, ns string) *xrayView {
 	v.setTitle("loading…")
 	selected := func() (*kube.Node, bool) {
 		n := v.nodes[v.tv.GetCurrentNode()]
+		if !v.tree {
+			n = v.flow.selected()
+		}
 		return n, n != nil
 	}
 	describe := func() {
@@ -71,19 +81,61 @@ func newXrayView(a *App, ns string) *xrayView {
 				a.flash(colFlashInfo, "select an Infisical resource")
 			}
 		}),
-		runeAct(' ', "Fold/unfold", func() {
-			if n := v.tv.GetCurrentNode(); n != nil && len(n.GetChildren()) > 0 {
+		runeAct('v', "Flowchart/tree", func() {
+			// Keep the selection when switching.
+			if n, ok := selected(); ok {
+				if v.tree {
+					for i, b := range v.flow.layout.Boxes {
+						if b.Node == n {
+							v.flow.sel, v.flow.follow = i, true
+						}
+					}
+				} else {
+					for tn, node := range v.nodes {
+						if node.Key == n.Key {
+							v.tv.SetCurrentNode(tn)
+							v.highlight(tn)
+						}
+					}
+				}
+			}
+			v.tree = !v.tree
+			v.pages.SwitchToPage(map[bool]string{true: "tree", false: "flow"}[v.tree])
+			a.tv.SetFocus(v.primitiveFocus())
+			v.setTitle("")
+		}),
+		runeAct('m', "Copy as Mermaid", func() {
+			if v.graph == nil {
+				return
+			}
+			src := v.graph.Mermaid(v.ns)
+			m, err := a.clip.CopyPlain(src)
+			if err != nil {
+				a.flash(colErr, "copy failed: "+err.Error())
+				return
+			}
+			a.flash(colOK, fmt.Sprintf("Copied the %s flowchart as Mermaid (%d lines) via %s", v.ns, strings.Count(src, "\n"), m))
+		}),
+		runeAct(' ', "Fold/unfold (tree)", func() {
+			if n := v.tv.GetCurrentNode(); v.tree && n != nil && len(n.GetChildren()) > 0 {
 				n.SetExpanded(!n.IsExpanded())
 			}
 		}),
 		runeAct('n', "Namespaces", func() { a.push(newXrayNamespacesView(a)) }),
 	}
-	v.acts[3].label = "space"
+	v.acts[5].label = "space"
 	return v
 }
 
+func (v *xrayView) primitiveFocus() tview.Primitive {
+	if v.tree {
+		return v.tv
+	}
+	return v.flow
+}
+
 func (v *xrayView) crumb() string              { return "xray" }
-func (v *xrayView) primitive() tview.Primitive { return v.tv }
+func (v *xrayView) primitive() tview.Primitive { return v.pages }
 func (v *xrayView) actions() []action          { return v.acts }
 func (v *xrayView) setFilter(string)           {}
 func (v *xrayView) filterText() string         { return "" }
@@ -95,7 +147,11 @@ func (v *xrayView) activate() {
 }
 
 func (v *xrayView) setTitle(state string) {
-	t := fmt.Sprintf(" %sXray%s(%s · %s)", tag(colTitle), tag(colTitleScope), tview.Escape(pick(v.ctx, "current context")), tview.Escape(v.ns))
+	mode := "flow"
+	if v.tree {
+		mode = "tree"
+	}
+	t := fmt.Sprintf(" %sXray%s(%s · %s · %s)", tag(colTitle), tag(colTitleScope), tview.Escape(pick(v.ctx, "current context")), tview.Escape(v.ns), mode)
 	if v.loaded {
 		t += fmt.Sprintf("%s[%d[]", tag(colCounter), v.count)
 	}
@@ -103,6 +159,7 @@ func (v *xrayView) setTitle(state string) {
 		t += " " + tag(colDim) + state
 	}
 	v.tv.SetTitle(t + " ")
+	v.flow.SetTitle(t + " ")
 }
 
 func (v *xrayView) reload() {
@@ -131,11 +188,14 @@ func (v *xrayView) reload() {
 		}
 		graph := kube.BuildGraph(res.Resources, pods)
 		tree := graph.Tree(ns)
+		flow := graph.Flow(ns)
 		return func() {
 			if g != v.gen {
 				return
 			}
 			v.ctx = res.Context
+			v.graph = graph
+			v.flow.set(flow)
 			v.render(tree)
 			switch {
 			case podErr != nil:

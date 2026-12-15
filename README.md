@@ -376,39 +376,44 @@ Infisical folder of that Secret (so `o` and `K` work). That covers the common
 setup where the operator syncs a folder and ESO templates it into an app's
 config.
 
-### Namespace tree (`:xray`)
+### Namespace flowchart (`:xray`)
 
 `:xray NAMESPACE` (or `t` on a resource in `:k8s`; `:xray` alone lists the
-namespaces) draws everything Infisical-related in a namespace as a tree, from
-where it comes from to the pods that use it:
+namespaces) draws everything Infisical-related in a namespace as a
+left-to-right flowchart, Mermaid style, from where it comes from to the pods
+that use it:
 
 ```
-Namespace api
-├──Connection infisical-system/infisical  ready  https://app.infisical.com
-│  └──Auth api/infisical-auth  ready  universal
-│     └──StaticSecret api/api-gateway-env  synced  ← api-gateway prod:/
-│        └──Secret api/api-gateway-env
-│           ├──ExternalSecret api/gateway-config  synced  template 2 key(s) from DATABASE_URL, REDIS_URL
-│           │  └──Secret api/gateway-config
-│           │     └──Deployment api/gateway  2/2 ready
-│           └──Deployment api/worker  0/1 ready  CrashLoopBackOff
-├──ClusterSecretStore infisical  ready  ← api-gateway prod:/**
-│  └──ExternalSecret api/gateway-tls-keys …
-└──PKI ClusterIssuer infisical-pki  ready
-   └──Certificate api/gateway-internal-tls  valid
-      └──Secret api/gateway-internal-tls
-         └──Deployment api/gateway  ↑ shown above
+╭────────────────────╮    ╭────────────────────╮    ╭─────────────────────╮    ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐    ╭───────────────────────╮    ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐    ╔══════════════════════╗
+│ Connection   ready │───▶│ Auth         ready │───▶│ StaticSecret synced │───▶┆ Secret              ┆───▶│ ExternalSecret synced │───▶┆ Secret             ┆───▶║ Deployment 2/2 ready ║
+│ infisical-system/… │    │ api/infisical-auth │    │ api/api-gateway-env │    ┆ api/api-gateway-env ┆    │ api/gateway-config    │    ┆ api/gateway-config ┆    ║ api/gateway          ║
+╰────────────────────╯    ╰────────────────────╯    │ api-gateway prod:/  │    └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘    │ template: 2 keys      │    └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘    ╚══════════════════════╝
+                                                    ╰─────────────────────╯                               ╰───────────────────────╯
 ```
 
-Upstream resources in other namespaces (the connection, cluster stores and
-issuers) are included. Workloads come from the namespace's pods (grouped by
-Deployment, StatefulSet, DaemonSet or Job) that use a Secret or ConfigMap in
-the tree through env, envFrom, volumes or imagePullSecrets. infi9 decodes
-only those references; everything else in the pod spec, including literal
-env values, is discarded. Without permission to list pods the tree still
-shows everything down to the Secrets. A Secret written by a failing resource
-is marked as such. `enter` describes a resource, `o` opens its Infisical
-folder, `space` folds a branch.
+Each column is one step: the namespace's own resources plus what they come
+from in other namespaces or at cluster scope (the connection, cluster stores
+and issuers). Rounded boxes are Infisical, External Secrets and cert-manager
+resources, dashed boxes are the Secrets and ConfigMaps they write (names
+only; infi9 never reads them), double boxes are workloads. Borders and status
+are colored by health; a Secret written by a failing resource is marked as
+failing. The layout keeps chains on one row and routes long edges around the
+boxes.
+
+Arrow keys walk the chart (left/right follow the edges, up/down move within
+a column); the selected box and its edges are highlighted and the view
+scrolls to it, also with the mouse (click a box, wheel to scroll). `enter`
+describes the selected resource, `o` opens its Infisical folder, `m` copies
+the chart as Mermaid source (`flowchart LR`, failing/pending nodes classed)
+for docs or a wiki, and `v` switches to an indented tree view (narrow
+terminals).
+
+Workloads come from the namespace's pods (grouped by Deployment,
+StatefulSet, DaemonSet or Job) that use a Secret or ConfigMap in the chart
+through env, envFrom, volumes or imagePullSecrets. infi9 decodes only those
+references; everything else in the pod spec, including literal env values,
+is discarded. Without permission to list pods the chart stops at the
+Secrets.
 
 ```yaml
 kubernetes:
@@ -567,7 +572,7 @@ and paths; never values). Delete the directory at any time.
 | ![Change requests](docs/changes.png) | ![Change diff](docs/change-diff.png) |
 | ![Kubernetes](docs/k8s.png) | ![InfisicalStaticSecret](docs/k8s-describe.png) |
 | ![cert-manager](docs/k8s-certmanager.png) | ![ExternalSecret](docs/k8s-eso-describe.png) |
-| ![Namespace tree](docs/xray.png) | ![Template](docs/k8s-template.png) |
+| ![Namespace flowchart](docs/xray.png) | ![Template](docs/k8s-template.png) |
 
 ## License
 
