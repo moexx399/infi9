@@ -150,6 +150,62 @@ func TestKubernetesView(t *testing.T) {
 	h.typ("A")
 	h.waitFor("infisical-system")
 
+	// External Secrets and cert-manager resources backed by Infisical,
+	// without the Vault store and Let's Encrypt issuer.
+	h.waitFor("ExternalSecret")
+	h.waitFor("ClusterSecretStore")
+	h.waitFor("PKI ClusterIssuer")
+	h.waitFor("expires in")
+	h.waitFor("billing-mtls")
+	txt = h.text()
+	for _, gone := range []string{"legacy-vault-creds", "letsencrypt-prod", "marketing-site"} {
+		if strings.Contains(txt, gone) {
+			t.Fatalf("%s does not use Infisical", gone)
+		}
+	}
+	h.typ("f") // operator only
+	h.waitFor("Kubernetes(prod-eks · Infisical operator)")
+	h.waitGone("gateway-tls-keys")
+	h.typ("f") // External Secrets
+	h.waitFor("Kubernetes(prod-eks · External Secrets)")
+	h.waitFor("gateway-tls-keys")
+	h.waitGone("api-gateway-env")
+	h.snapshot("k8s-eso")
+	h.typ("f") // cert-manager
+	h.waitFor("Kubernetes(prod-eks · cert-manager)")
+	h.waitFor("gateway-internal-tls")
+	h.waitGone("gateway-tls-keys")
+	h.snapshot("k8s-certmanager")
+	h.typ("/")
+	h.typ("gateway-internal-tls")
+	h.key(tcell.KeyEnter)
+	h.key(tcell.KeyEnter)
+	h.waitFor("Certificate(api/gateway-internal-tls)")
+	h.waitFor("cert-manager.io/v1")
+	h.waitFor("PKI ClusterIssuer infisical-pki")
+	h.waitFor("application internal-services, profile tls-server-90d")
+	h.waitFor("gateway.api.svc.cluster.local")
+	h.waitFor("Not after")
+	h.key(tcell.KeyEscape)
+	h.key(tcell.KeyEscape) // clear the filter
+	h.typ("f")             // back to all
+	h.waitFor("Kubernetes(prod-eks)")
+
+	h.typ("/")
+	h.typ("gateway-tls-keys")
+	h.key(tcell.KeyEnter)
+	h.key(tcell.KeyEnter)
+	h.waitFor("ExternalSecret(api/gateway-tls-keys)")
+	h.waitFor("ClusterSecretStore infisical")
+	h.waitFor("backend/REDIS_URL")
+	h.snapshot("k8s-eso-describe")
+	h.key(tcell.KeyEscape)
+	h.typ("o")
+	h.waitFor("Secrets(prod:/)")
+	h.key(tcell.KeyEscape)
+	h.key(tcell.KeyEscape)
+	h.waitFor("Kubernetes(prod-eks)")
+
 	h.typ("/")
 	h.typ("api-gateway-env")
 	h.key(tcell.KeyEnter)
@@ -173,11 +229,12 @@ func TestKubernetesConsumersOfFolder(t *testing.T) {
 	h.typ("K")
 	h.waitFor("Kubernetes(prod-eks → api-gateway prod:/backend)")
 	h.waitFor("api-gateway-backend") // recursive source on /backend, matched by project ID
+	h.waitFor("gateway-tls-keys")    // ExternalSecret through a recursive ClusterSecretStore on /
 	if strings.Contains(h.text(), "api-gateway-env") {
 		t.Fatal("non-recursive / source should not match /backend")
 	}
-	if strings.Contains(h.text(), "infisical-system") {
-		t.Fatal("auth/connections shown in folder filter")
+	if strings.Contains(h.text(), "infisical-system") || strings.Contains(h.text(), "ClusterSecretStore ") {
+		t.Fatal("auth/connections/stores shown in folder filter")
 	}
 }
 
@@ -187,7 +244,7 @@ func TestKubernetesNotInstalledAndPulse(t *testing.T) {
 	h.waitFor("api-gateway")
 	cmd(h, "pulse")
 	h.waitFor("Kubernetes")
-	h.waitFor("2 failing, 1 pending/stale of 13")
+	h.waitFor("5 failing, 1 pending/stale of 24")
 	h.waitFor("3 open, 1 waiting for your review")
 	h.snapshot("pulse")
 }

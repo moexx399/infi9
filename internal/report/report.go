@@ -684,7 +684,11 @@ func (r *runner) kubernetes(ctx context.Context, add func(Item)) (int, []string,
 		for _, s := range x.Sources {
 			src = append(src, s.String())
 		}
-		add(Item{Severity: sev, Kind: x.Kind.Kind, Name: x.Ref(), Where: strings.Join(src, "; "), Detail: x.Status + ": " + x.Message, At: x.LastSync, ID: x.Key()})
+		kind := x.Kind.Kind
+		if x.Kind.Role == "issuer" {
+			kind = x.Kind.Short // "Issuer" exists in two API groups
+		}
+		add(Item{Severity: sev, Kind: kind, Name: x.Ref(), Where: strings.Join(src, "; "), Detail: x.Status + ": " + x.Message, At: x.LastSync, ID: x.Key()})
 	}
 	return len(res.Resources), skipped, nil
 }

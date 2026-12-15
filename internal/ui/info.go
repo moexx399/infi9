@@ -65,7 +65,10 @@ func newFields() *fields { return &fields{} }
 func (f *fields) add(label, value string) { f.addColored(label, value, colInfoValue) }
 
 func (f *fields) addColored(label, value string, c tcell.Color) {
-	fmt.Fprintf(&f.b, "%s%-16s %s%s\n", tag(colInfoLabel), label+":", tag(c), tview.Escape(value))
+	if label != "" {
+		label += ":" // continuation lines of a list get no label
+	}
+	fmt.Fprintf(&f.b, "%s%-16s %s%s\n", tag(colInfoLabel), label, tag(c), tview.Escape(value))
 }
 
 func (f *fields) section(name string) {

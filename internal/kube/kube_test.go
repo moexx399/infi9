@@ -146,12 +146,36 @@ func TestKubectlArgsAndErrors(t *testing.T) {
 	if err != nil || res.Errors["InfisicalAuth"] == nil || len(res.Missing) != 1 {
 		t.Fatalf("fetch: %+v %v", res, err)
 	}
-	if _, err := Fetch(context.Background(), &Fake{Missing: map[string]bool{"InfisicalStaticSecret": true, "InfisicalStaticSecretPush": true, "InfisicalDynamicSecretLease": true,
-		"InfisicalAuth": true, "InfisicalConnection": true, "InfisicalSecret": true, "InfisicalPushSecret": true, "InfisicalDynamicSecret": true}}, time.Now()); err == nil {
+	none := map[string]bool{}
+	for _, k := range Kinds {
+		none[k.ID()] = true
+	}
+	if _, err := Fetch(context.Background(), &Fake{Missing: none}, time.Now()); err == nil {
 		t.Fatal("no CRDs at all must be an error")
+	}
+	// Only ESO installed is fine.
+	onlyESO := map[string]bool{}
+	for _, k := range Kinds {
+		onlyESO[k.ID()] = k.FamilyName() != FamilyESO
+	}
+	res, err = Fetch(context.Background(), &Fake{Missing: onlyESO}, time.Now())
+	if err != nil || res.Installed(FamilyOperator) || !res.Installed(FamilyESO) {
+		t.Fatalf("only ESO: %v %+v", err, res.Missing)
 	}
 	if _, err := Fetch(context.Background(), &Fake{Err: errors.New("dial tcp: refused")}, time.Now()); err == nil || !strings.Contains(err.Error(), "refused") {
 		t.Fatalf("all failing: %v", err)
+	}
+}
+
+func TestSourceString(t *testing.T) {
+	for src, want := range map[Source]string{
+		{ProjectSlug: "api", Env: "prod", Path: "/", Recursive: true}:        "api prod:/**",
+		{ProjectSlug: "api", Env: "prod", Path: "/backend", Recursive: true}: "api prod:/backend/**",
+		{ProjectID: "p1", Env: "dev"}:                                        "p1 dev:/",
+	} {
+		if got := src.String(); got != want {
+			t.Errorf("%+v: %q, want %q", src, got, want)
+		}
 	}
 }
 

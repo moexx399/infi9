@@ -34,8 +34,11 @@ func kubeHealthColor(r kube.Resource) tcell.Color {
 
 func sourcesCell(r kube.Resource) string {
 	if len(r.Sources) == 0 {
-		if r.Kind.Role == "auth" {
+		switch {
+		case r.Kind.Role == "auth":
 			return "connection " + dash(r.AuthRef)
+		case r.Detail != "":
+			return r.Detail
 		}
 		return dash(r.Address)
 	}
@@ -49,9 +52,15 @@ func sourcesCell(r kube.Resource) string {
 func newKubeView(a *App, flt *kubeFilter) *tableView {
 	v := newTableView(a, "k8s", "Kubernetes")
 	showAuth := flt == nil
+	family := "" // "" = all, else kube.Family*
 	byKey := map[string]kube.Resource{}
+	lastCtx := a.kubeContext()
 	scope := func(ctxName string) {
+		lastCtx = ctxName
 		s := pick(ctxName, "current context")
+		if family != "" {
+			s += " · " + familyLabel(family)
+		}
 		if flt != nil {
 			s += fmt.Sprintf(" → %s %s:%s", flt.project.Name, flt.env, flt.path)
 		}
@@ -70,8 +79,9 @@ func newKubeView(a *App, flt *kubeFilter) *tableView {
 		iv := newInfoView(a, "describe", fmt.Sprintf("%s%s%s(%s)", tag(colTitle), x.Kind.Kind, tag(colTitleScope), tview.Escape(x.Ref())))
 		iv.render = func() string {
 			f := newFields()
-			f.add("Kind", fmt.Sprintf("%s (%s/%s)", x.Kind.Kind, kube.Group, x.Kind.Version))
-			f.add("Namespace", x.Namespace)
+			f.add("Kind", fmt.Sprintf("%s (%s/%s)", x.Kind.Kind, x.Kind.APIGroup(), pick(x.Kind.Version, "preferred version")))
+			f.add("Via", familyLabel(x.Kind.FamilyName()))
+			f.add("Namespace", pick(x.Namespace, "(cluster-scoped)"))
 			f.add("Name", x.Name)
 			f.addColored("Status", x.Status, pickColor(kubeHealthColor(x), colOK))
 			if x.Message != "" {
@@ -79,6 +89,16 @@ func newKubeView(a *App, flt *kubeFilter) *tableView {
 			}
 			if x.Kind.Deprecated != "" {
 				f.addColored("Deprecated", "migrate to "+x.Kind.Deprecated+" (v1beta1); see the operator's migration guide", colWarn)
+			}
+			for i, v := range x.Via {
+				label := "Store"
+				if x.Kind.Role == "cert" {
+					label = "Issuer"
+				}
+				if i > 0 {
+					label = ""
+				}
+				f.add(label, v)
 			}
 			for i, s := range x.Sources {
 				label := "Infisical"
@@ -89,6 +109,16 @@ func newKubeView(a *App, flt *kubeFilter) *tableView {
 					label = ""
 				}
 				f.add(label, s.String())
+			}
+			if x.Detail != "" {
+				f.add(pick(map[bool]string{true: "Infisical"}[len(x.Sources) == 0], "Detail"), x.Detail)
+			}
+			for i, k := range x.Keys {
+				label := "Remote keys"
+				if i > 0 {
+					label = ""
+				}
+				f.add(label, k)
 			}
 			for i, t := range x.Targets {
 				label := "Targets"
@@ -111,9 +141,11 @@ func newKubeView(a *App, flt *kubeFilter) *tableView {
 			if x.Refresh > 0 {
 				f.add("Refresh", x.Refresh.String()+map[bool]string{true: " + instant updates"}[x.Instant])
 			}
-			if x.LastSync.IsZero() {
+			switch {
+			case x.Kind.Infra() || x.Cert != nil:
+			case x.LastSync.IsZero():
 				f.add("Last sync", "not recorded by this CRD version")
-			} else {
+			default:
 				f.add("Last sync", fmtTime(x.LastSync)+"  ("+age(x.LastSync)+" ago)")
 			}
 			if !x.Since.IsZero() {
@@ -125,6 +157,23 @@ func newKubeView(a *App, flt *kubeFilter) *tableView {
 			if x.Managed > 0 {
 				f.add("Managed keys", fmt.Sprint(x.Managed))
 			}
+			if c := x.Cert; c != nil {
+				if c.CommonName != "" {
+					f.add("Common name", c.CommonName)
+				}
+				if len(c.DNSNames) > 0 {
+					f.add("DNS names", strings.Join(c.DNSNames, ", "))
+				}
+				if !c.NotBefore.IsZero() {
+					f.add("Not before", fmtTime(c.NotBefore))
+				}
+				if !c.NotAfter.IsZero() {
+					f.addColored("Not after", fmtTime(c.NotAfter)+"  ("+until(c.NotAfter)+")", pickColor(kubeHealthColor(x), colInfoValue))
+				}
+				if !c.Renewal.IsZero() {
+					f.add("Renewal", fmtTime(c.Renewal)+"  ("+until(c.Renewal)+")")
+				}
+			}
 			if x.Lease != nil {
 				f.add("Lease", x.Lease.ID)
 				f.add("Lease expires", fmtTime(x.Lease.Expires)+"  ("+until(x.Lease.Expires)+")")
@@ -132,7 +181,11 @@ func newKubeView(a *App, flt *kubeFilter) *tableView {
 					f.add("Lease renewed", fmtTime(x.Lease.Renewed))
 				}
 			}
-			f.add("Generation", fmt.Sprintf("%d (observed %d)", x.Generation, x.Observed))
+			if x.Observed > 0 {
+				f.add("Generation", fmt.Sprintf("%d (observed %d)", x.Generation, x.Observed))
+			} else if x.Generation > 0 {
+				f.add("Generation", fmt.Sprint(x.Generation))
+			}
 			f.add("Created", fmtTime(x.Created))
 			f.section("Conditions")
 			for _, c := range x.Conds {
@@ -143,7 +196,7 @@ func newKubeView(a *App, flt *kubeFilter) *tableView {
 				f.raw(fmt.Sprintf("%s%-5s %s%s %s%s %s", tag(col), c.Status, tag(colInfoLabel), tview.Escape(strings.TrimPrefix(c.Type, kube.Group+"/")),
 					tag(colDim), age(c.LastTransitionTime)+" ago", tag(colInfoValue)+tview.Escape(oneLine(c.Message, 100))))
 			}
-			f.raw("\n" + tag(colDim) + "infi9 only runs `kubectl get` on secrets.infisical.com resources; it never reads Kubernetes Secrets.")
+			f.raw("\n" + tag(colDim) + "infi9 only runs `kubectl get` on Infisical operator, External Secrets and cert-manager resources; it never reads Kubernetes Secrets.")
 			return f.String()
 		}
 		a.push(iv)
@@ -155,7 +208,7 @@ func newKubeView(a *App, flt *kubeFilter) *tableView {
 		}
 		x := byKey[r.key]
 		if len(x.Sources) == 0 {
-			a.flash(colFlashInfo, "this resource has no Infisical source")
+			a.flash(colFlashInfo, "this resource has no Infisical project folder to open")
 			return
 		}
 		src := x.Sources[0]
@@ -184,7 +237,24 @@ func newKubeView(a *App, flt *kubeFilter) *tableView {
 		keyAct(tcell.KeyEnter, "enter", "Describe", describe),
 		runeAct('d', "Describe", describe),
 		runeAct('o', "Open in Infisical", open),
-		runeAct('A', "Auth/connections", func() { showAuth = !showAuth; v.reload() }),
+		runeAct('A', "Auth/stores/issuers", func() { showAuth = !showAuth; v.reload() }),
+		runeAct('f', "Filter operator/ESO/cert-manager", func() {
+			next := ""
+			for i, f := range kube.Families {
+				if f == family {
+					if i+1 < len(kube.Families) {
+						next = kube.Families[i+1]
+					}
+					break
+				}
+			}
+			if family == "" {
+				next = kube.Families[0]
+			}
+			family = next
+			scope(lastCtx)
+			v.reload()
+		}),
 	}
 	v.fetch = func(ctx context.Context, _ infisical.API) (func(), error) {
 		l := a.opts.Kube
@@ -200,7 +270,10 @@ func newKubeView(a *App, flt *kubeFilter) *tableView {
 			var rows []row
 			var failing, deprecated int
 			for _, x := range res.Resources {
-				if !showAuth && (x.Kind.Role == "auth" || x.Kind.Role == "connection") {
+				if !showAuth && x.Kind.Infra() {
+					continue
+				}
+				if family != "" && x.Kind.FamilyName() != family {
 					continue
 				}
 				if flt != nil {
@@ -223,6 +296,11 @@ func newKubeView(a *App, flt *kubeFilter) *tableView {
 				}
 				last := "-"
 				switch {
+				case x.Cert != nil && !x.Cert.NotAfter.IsZero():
+					last = "expires in " + until(x.Cert.NotAfter)
+					if x.Cert.NotAfter.Before(time.Now()) {
+						last = "expired " + age(x.Cert.NotAfter) + " ago"
+					}
 				case !x.LastSync.IsZero():
 					last = age(x.LastSync) + " ago"
 				case !x.Since.IsZero():
@@ -236,7 +314,7 @@ func newKubeView(a *App, flt *kubeFilter) *tableView {
 					msg = "deprecated: migrate to " + x.Kind.Deprecated
 				}
 				rows = append(rows, row{key: x.Key(), color: kubeHealthColor(x), cells: []string{
-					x.Status, x.Kind.Short, x.Namespace, x.Name, sourcesCell(x),
+					x.Status, x.Kind.Short, dash(x.Namespace), x.Name, sourcesCell(x),
 					last, dash(oneLine(msg, 0)),
 				}})
 			}
@@ -244,6 +322,15 @@ func newKubeView(a *App, flt *kubeFilter) *tableView {
 			parts := []string{fmt.Sprintf("%d resource(s), %d failing", len(rows), failing)}
 			if deprecated > 0 {
 				parts = append(parts, fmt.Sprintf("%d on deprecated v1alpha1 CRDs", deprecated))
+			}
+			var absent []string
+			for _, f := range kube.Families {
+				if !res.Installed(f) {
+					absent = append(absent, familyLabel(f))
+				}
+			}
+			if len(absent) > 0 && flt == nil {
+				parts = append(parts, strings.Join(absent, ", ")+" not installed")
 			}
 			if len(res.Errors) > 0 {
 				var ks []string
@@ -257,7 +344,7 @@ func newKubeView(a *App, flt *kubeFilter) *tableView {
 				c = colWarn
 			}
 			if len(rows) == 0 && flt != nil {
-				parts = []string{"no operator resource syncs this folder"}
+				parts = []string{"no Kubernetes resource uses this folder"}
 				c = colFlashInfo
 			}
 			a.flash(c, strings.Join(parts, "; "))
@@ -271,4 +358,14 @@ func (a *App) kubeContext() string {
 		return ""
 	}
 	return a.opts.Kube.Context()
+}
+
+func familyLabel(f string) string {
+	switch f {
+	case kube.FamilyESO:
+		return "External Secrets"
+	case kube.FamilyCertManager:
+		return "cert-manager"
+	}
+	return "Infisical operator"
 }

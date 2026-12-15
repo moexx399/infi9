@@ -39,9 +39,10 @@
 - **Change requests.** Secret change requests awaiting approval, with a
   per-key diff (values hidden until you ask), approve or reject from the
   terminal.
-- **Kubernetes operator.** Every Infisical operator resource in your
-  cluster, including the new v1beta1 `InfisicalStaticSecret`, with sync
-  status, and which resources sync the folder you are looking at.
+- **Kubernetes.** Every Infisical operator resource in your cluster
+  (including the new v1beta1 `InfisicalStaticSecret`), plus External Secrets
+  Operator and cert-manager resources backed by Infisical, with sync status,
+  certificate expiry, and which resources use the folder you are looking at.
 - **Headless health checks.** `infi9 report` for cron and CI (exit codes,
   JSON) and `infi9 status` for the tmux status bar.
 - **Values stay hidden.** Listing never asks Infisical for values
@@ -304,10 +305,16 @@ applies the change, so it stays in the web app. Listing and reviewing need a
 user login (Infisical refuses machine identities), and `--readonly` disables
 reviewing.
 
-## Kubernetes operator
+## Kubernetes
 
-`:k8s` lists the [Infisical Kubernetes operator](https://infisical.com/docs/integrations/platforms/kubernetes/overview)'s
-resources in the current kubeconfig context, failures first:
+`:k8s` lists the resources that use Infisical in the current kubeconfig
+context, failures first: the [Infisical Kubernetes operator](https://infisical.com/docs/integrations/platforms/kubernetes/overview)'s
+CRDs, [External Secrets Operator](https://external-secrets.io/latest/provider/infisical/)
+resources backed by its Infisical provider, and [cert-manager](https://infisical.com/docs/documentation/platform/pki/guides/applications/k8s-cert-manager-acme)
+issuers and certificates backed by Infisical PKI. `f` cycles between all of
+them, operator only, External Secrets only and cert-manager only.
+
+Infisical operator:
 
 | Kind | API | |
 |---|---|---|
@@ -317,10 +324,28 @@ resources in the current kubeconfig context, failures first:
 | `InfisicalAuth`, `InfisicalConnection` | v1beta1 | shared auth and instance address (`A` shows/hides them) |
 | `InfisicalSecret`, `InfisicalPushSecret`, `InfisicalDynamicSecret` | v1alpha1 | legacy CRDs, marked deprecated with the replacement |
 
+External Secrets Operator (only stores with `provider.infisical`, and what
+uses them; stores for other providers are left out):
+
+| Kind | |
+|---|---|
+| `SecretStore`, `ClusterSecretStore` | the Infisical project, environment and path (`secretsScope`), host and auth method (`A` shows/hides them) |
+| `ExternalSecret`, `ClusterExternalSecret` | sync from an Infisical store into Secrets; they inherit the store's folder, so `o` and `K` work |
+| `PushSecret` | pushes Secrets into an Infisical store (by name or label selector) |
+
+cert-manager (only Infisical issuers, and certificates issued through them):
+
+| Kind | |
+|---|---|
+| `Issuer`, `ClusterIssuer` (`infisical-issuer.infisical.com`) | the [Infisical PKI issuer](https://github.com/Infisical/infisical-issuer): application and profile |
+| `Issuer`, `ClusterIssuer` (`cert-manager.io`, ACME) | ACME issuers whose server is an Infisical ACME directory (`…/api/v1/cert-manager/acme/…/directory`) |
+| `Certificate` | `valid` with its expiry, `issuing`, `renewal overdue` (more than an hour past `renewalTime`), `expired`, or `failing` with cert-manager's message |
+
 `STATUS` is `synced`, `failing` (a failed reconcile, with the operator's
 message), `pending` (no status yet, or the spec changed and the operator
 has not caught up) or `stale` (v1beta1 only: no successful sync for three
-refresh intervals plus 5 minutes, so is the operator running?). For the legacy
+refresh intervals plus 5 minutes, so is the operator running?; the same
+for External Secrets, except `refreshPolicy: CreatedOnce/OnChange`). For the legacy
 CRDs, `LAST SYNC` shows how long the current state has lasted, because they
 do not record sync times. Expired leases count as failing.
 `enter` describes a resource with all its conditions, `o` opens its source
@@ -330,8 +355,9 @@ folder.
 
 infi9 talks to the cluster through `kubectl`, so every kubeconfig auth
 method (EKS, GKE, AKS, OIDC, exec plugins) works. It only ever runs
-`kubectl get` on `secrets.infisical.com` resources; it never reads
-Kubernetes Secrets or ConfigMaps. CRDs that are not installed are skipped.
+`kubectl get` on those custom resources; it never reads Kubernetes Secrets
+or ConfigMaps. CRDs that are not installed are skipped, and the status line
+says which of the three is not installed.
 
 ```yaml
 kubernetes:
@@ -356,7 +382,7 @@ infi9 report --format json         # for scripts
 infi9 report --window 14d --critical 3d expiry
 ```
 
-Checks: `kubernetes` (operator resources; see below),
+Checks: `kubernetes` (operator, External Secrets and cert-manager resources using Infisical; see above),
 `expiry` (certificates, CAs, universal-auth client secrets),
 `syncs` (secret and certificate syncs), `rotations`, `findings` (unresolved
 secret scanning findings), `gateways` (gateways and relays) and
@@ -489,6 +515,7 @@ and paths; never values). Delete the directory at any time.
 | ![Connections](docs/connections.png) | ![History](docs/history.png) |
 | ![Change requests](docs/changes.png) | ![Change diff](docs/change-diff.png) |
 | ![Kubernetes](docs/k8s.png) | ![InfisicalStaticSecret](docs/k8s-describe.png) |
+| ![cert-manager](docs/k8s-certmanager.png) | ![ExternalSecret](docs/k8s-eso-describe.png) |
 
 ## License
 

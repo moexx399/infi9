@@ -1,8 +1,10 @@
-// Package kube reads the Infisical Kubernetes operator's custom resources
-// through kubectl, so every kubeconfig auth method (EKS, GKE, OIDC, exec
-// plugins) works without extra code. It only ever runs `kubectl get` on
-// secrets.infisical.com resources: it never reads Kubernetes Secrets or
-// ConfigMaps, so no secret value passes through infi9.
+// Package kube reads the Kubernetes resources that use Infisical through
+// kubectl, so every kubeconfig auth method (EKS, GKE, OIDC, exec plugins)
+// works without extra code: the Infisical operator's CRDs, External Secrets
+// Operator stores and secrets backed by its Infisical provider, and
+// cert-manager issuers and certificates backed by Infisical PKI. It only ever
+// runs `kubectl get` on those custom resources: it never reads Kubernetes
+// Secrets or ConfigMaps, so no secret value passes through infi9.
 package kube
 
 import (
@@ -19,20 +21,66 @@ import (
 	"time"
 )
 
-// Group is the operator's API group.
+// Group is the Infisical operator's API group.
 const Group = "secrets.infisical.com"
 
-// Kind describes one operator CRD.
+// API groups of the other integrations.
+const (
+	GroupESO         = "external-secrets.io"
+	GroupCertManager = "cert-manager.io"
+	GroupPKIIssuer   = "infisical-issuer.infisical.com"
+)
+
+// Families of resources, for filtering.
+const (
+	FamilyOperator    = "operator"
+	FamilyESO         = "eso"
+	FamilyCertManager = "cert-manager"
+)
+
+// Families lists the families in display order.
+var Families = []string{FamilyOperator, FamilyESO, FamilyCertManager}
+
+// Kind describes one custom resource type.
 type Kind struct {
 	Kind       string // e.g. InfisicalStaticSecret
 	Plural     string // e.g. infisicalstaticsecrets
-	Version    string // v1beta1 or v1alpha1
-	Role       string // sync, push, lease, auth, connection
+	Version    string // v1beta1 or v1alpha1; "" = the server's preferred version
+	Group      string // API group; "" = secrets.infisical.com
+	Family     string // operator, eso or cert-manager; "" = operator
+	Role       string // sync, push, lease, auth, connection, store, issuer, cert
 	Deprecated string // replacement kind for deprecated CRDs
 	Short      string // label in tables
+	Cluster    bool   // cluster-scoped
 }
 
-// Kinds lists every supported operator CRD, newest first.
+// APIGroup returns the kind's API group.
+func (k Kind) APIGroup() string { return or(k.Group, Group) }
+
+// FamilyName returns the kind's family.
+func (k Kind) FamilyName() string { return or(k.Family, FamilyOperator) }
+
+// ID is unique across groups ("Issuer" exists in two): the kind for
+// operator CRDs, kind.group otherwise.
+func (k Kind) ID() string {
+	if k.APIGroup() == Group {
+		return k.Kind
+	}
+	return k.Kind + "." + k.APIGroup()
+}
+
+// Infra reports whether the kind configures access (auth, connections,
+// stores, issuers) rather than syncing secrets or certificates.
+func (k Kind) Infra() bool {
+	switch k.Role {
+	case "auth", "connection", "store", "issuer":
+		return true
+	}
+	return false
+}
+
+// Kinds lists every supported resource type, operator CRDs (newest first)
+// then External Secrets Operator and cert-manager.
 var Kinds = []Kind{
 	{Kind: "InfisicalStaticSecret", Plural: "infisicalstaticsecrets", Version: "v1beta1", Role: "sync", Short: "StaticSecret"},
 	{Kind: "InfisicalStaticSecretPush", Plural: "infisicalstaticsecretpushes", Version: "v1beta1", Role: "push", Short: "StaticSecretPush"},
@@ -42,10 +90,27 @@ var Kinds = []Kind{
 	{Kind: "InfisicalSecret", Plural: "infisicalsecrets", Version: "v1alpha1", Role: "sync", Deprecated: "InfisicalStaticSecret", Short: "Secret v1alpha1"},
 	{Kind: "InfisicalPushSecret", Plural: "infisicalpushsecrets", Version: "v1alpha1", Role: "push", Deprecated: "InfisicalStaticSecretPush", Short: "PushSecret v1alpha1"},
 	{Kind: "InfisicalDynamicSecret", Plural: "infisicaldynamicsecrets", Version: "v1alpha1", Role: "lease", Deprecated: "InfisicalDynamicSecretLease", Short: "DynamicSecret v1alpha1"},
+
+	{Kind: "ExternalSecret", Plural: "externalsecrets", Group: GroupESO, Family: FamilyESO, Role: "sync", Short: "ExternalSecret"},
+	{Kind: "ClusterExternalSecret", Plural: "clusterexternalsecrets", Group: GroupESO, Family: FamilyESO, Role: "sync", Short: "ClusterExternalSecret", Cluster: true},
+	{Kind: "PushSecret", Plural: "pushsecrets", Group: GroupESO, Family: FamilyESO, Role: "push", Short: "PushSecret"},
+	{Kind: "SecretStore", Plural: "secretstores", Group: GroupESO, Family: FamilyESO, Role: "store", Short: "SecretStore"},
+	{Kind: "ClusterSecretStore", Plural: "clustersecretstores", Group: GroupESO, Family: FamilyESO, Role: "store", Short: "ClusterSecretStore", Cluster: true},
+
+	{Kind: "Certificate", Plural: "certificates", Version: "v1", Group: GroupCertManager, Family: FamilyCertManager, Role: "cert", Short: "Certificate"},
+	{Kind: "Issuer", Plural: "issuers", Group: GroupPKIIssuer, Family: FamilyCertManager, Role: "issuer", Short: "PKI Issuer"},
+	{Kind: "ClusterIssuer", Plural: "clusterissuers", Group: GroupPKIIssuer, Family: FamilyCertManager, Role: "issuer", Short: "PKI ClusterIssuer", Cluster: true},
+	{Kind: "Issuer", Plural: "issuers", Version: "v1", Group: GroupCertManager, Family: FamilyCertManager, Role: "issuer", Short: "ACME Issuer"},
+	{Kind: "ClusterIssuer", Plural: "clusterissuers", Version: "v1", Group: GroupCertManager, Family: FamilyCertManager, Role: "issuer", Short: "ACME ClusterIssuer", Cluster: true},
 }
 
 // KindByName finds a Kind.
 func KindByName(name string) (Kind, bool) {
+	for _, k := range Kinds {
+		if strings.EqualFold(k.ID(), name) || strings.EqualFold(k.Plural+"."+k.APIGroup(), name) {
+			return k, true
+		}
+	}
 	for _, k := range Kinds {
 		if strings.EqualFold(k.Kind, name) || strings.EqualFold(k.Plural, name) {
 			return k, true
@@ -83,7 +148,11 @@ func (k *Kubectl) Args(kind Kind) []string {
 	if k.KubeCtx != "" {
 		args = append(args, "--context", k.KubeCtx)
 	}
-	args = append(args, "get", kind.Plural+"."+kind.Version+"."+Group, "-o", "json", "--request-timeout=20s")
+	res := kind.Plural + "."
+	if kind.Version != "" {
+		res += kind.Version + "."
+	}
+	args = append(args, "get", res+kind.APIGroup(), "-o", "json", "--request-timeout=20s")
 	if k.Namespace != "" {
 		args = append(args, "--namespace", k.Namespace)
 	} else {
@@ -154,7 +223,7 @@ func (s Source) String() string {
 	}
 	out := fmt.Sprintf("%s %s:%s", p, s.Env, pathOr(s.Path))
 	if s.Recursive {
-		out += "/**"
+		out = strings.TrimSuffix(out, "/") + "/**"
 	}
 	if s.Name != "" {
 		out += " " + s.Name
@@ -216,6 +285,49 @@ type Resource struct {
 	Lease    *Lease
 	Conds    []Condition
 	Managed  int // pushed secrets (push status.managedSecrets)
+
+	// External Secrets / cert-manager.
+	Labels  map[string]string
+	Uses    []Ref    // stores or issuers this resource reads through
+	Via     []string // the Infisical stores/issuers it uses ("ClusterSecretStore infisical")
+	Detail  string   // Infisical side when there is no project source (issuers, certificates)
+	Keys    []string // remote keys an ExternalSecret reads
+	Cert    *Cert
+	Foreign bool // a store/issuer for another provider (dropped by Fetch)
+}
+
+// Ref points at a store or issuer, by name or label selector.
+type Ref struct {
+	Kind      string // Kind.ID()
+	Namespace string // "" for cluster-scoped kinds
+	Name      string
+	Selector  map[string]string // matchLabels when Name is empty
+}
+
+func (r Ref) String() string {
+	k, _ := KindByName(r.Kind)
+	name := r.Name
+	if name == "" {
+		var parts []string
+		for k, v := range r.Selector {
+			parts = append(parts, k+"="+v)
+		}
+		sort.Strings(parts)
+		name = "{" + strings.Join(parts, ",") + "}"
+	}
+	if r.Namespace != "" {
+		name = r.Namespace + "/" + name
+	}
+	return or(k.Short, r.Kind) + " " + name
+}
+
+// Cert is a cert-manager Certificate's status.
+type Cert struct {
+	CommonName string
+	DNSNames   []string
+	NotBefore  time.Time
+	NotAfter   time.Time
+	Renewal    time.Time
 }
 
 // Lease is a dynamic secret lease's status.
@@ -226,10 +338,15 @@ type Lease struct {
 }
 
 // Key is unique per resource.
-func (r Resource) Key() string { return r.Kind.Kind + "/" + r.Namespace + "/" + r.Name }
+func (r Resource) Key() string { return r.Kind.ID() + "/" + r.Namespace + "/" + r.Name }
 
-// Ref is namespace/name.
-func (r Resource) Ref() string { return r.Namespace + "/" + r.Name }
+// Ref is namespace/name, or the name of a cluster-scoped resource.
+func (r Resource) Ref() string {
+	if r.Namespace == "" {
+		return r.Name
+	}
+	return r.Namespace + "/" + r.Name
+}
 
 // raw JSON helpers ---------------------------------------------------------
 
@@ -314,8 +431,11 @@ func parseOne(k Kind, it obj, now time.Time) Resource {
 		r.Conds = append(r.Conds, Condition{Type: s(c, "type"), Status: s(c, "status"), Reason: s(c, "reason"), Message: s(c, "message"), LastTransitionTime: ts(s(c, "lastTransitionTime"))})
 	}
 	cond := func(t string) (Condition, bool) {
+		if k.APIGroup() == Group {
+			t = Group + "/" + t
+		}
 		for _, c := range r.Conds {
-			if c.Type == Group+"/"+t {
+			if c.Type == t {
 				return c, true
 			}
 		}
@@ -340,6 +460,8 @@ func parseOne(k Kind, it obj, now time.Time) Resource {
 	}
 
 	switch {
+	case k.APIGroup() != Group:
+		parseExternal(k, it, &r, spec, status, refreshOf)
 	case k.Kind == "InfisicalStaticSecret":
 		for _, src := range arr(spec, "sources") {
 			r.Sources = append(r.Sources, Source{ProjectID: s(src, "projectId"), ProjectSlug: s(src, "projectSlug"), Env: s(src, "environmentSlug"), Path: s(src, "secretPath"), Recursive: b(src, "recursive")})
@@ -436,6 +558,9 @@ func parseOne(k Kind, it obj, now time.Time) Resource {
 		"InfisicalAuth": "IsReady", "InfisicalConnection": "IsReady",
 		"InfisicalSecret": "ReadyToSyncSecrets", "InfisicalPushSecret": "Reconcile", "InfisicalDynamicSecret": "Reconcile",
 	}[k.Kind]
+	if k.APIGroup() != Group {
+		primary = "Ready" // ESO, cert-manager and the PKI issuer
+	}
 	if c, ok := cond(primary); ok && (c.Status == "True" || c.Status == "False") {
 		r.Message, r.Since = c.Message, c.LastTransitionTime
 		if ConditionFailed(k, c) {
@@ -459,12 +584,12 @@ func parseOne(k Kind, it obj, now time.Time) Resource {
 		}
 	}
 	if r.Health == Pending && r.Message == "" && len(r.Conds) == 0 {
-		r.Message = "no status yet: the operator has not reconciled this resource (is it running and watching this namespace?)"
+		r.Message = "no status yet: the " + controllerName(k) + " has not reconciled this resource (is it running and watching this namespace?)"
 	}
 	if b(status, "error") && r.Health != Failing {
 		r.Health, r.Status = Failing, "failing"
 	}
-	if k.Role == "auth" || k.Role == "connection" {
+	if k.Infra() {
 		switch r.Health {
 		case Healthy:
 			r.Status = "ready"
@@ -473,10 +598,10 @@ func parseOne(k Kind, it obj, now time.Time) Resource {
 		}
 	}
 	// Stale: the operator stopped reconciling (e.g. it is down).
-	if r.Health == Healthy && r.Refresh > 0 && !r.LastSync.IsZero() && !r.Instant && k.Role != "auth" && k.Role != "connection" {
-		if now.Sub(r.LastSync) > 3*r.Refresh+5*time.Minute && k.Version == "v1beta1" {
+	if r.Health == Healthy && r.Refresh > 0 && !r.LastSync.IsZero() && !r.Instant && !k.Infra() {
+		if now.Sub(r.LastSync) > 3*r.Refresh+5*time.Minute && (k.Version == "v1beta1" || k.FamilyName() == FamilyESO) {
 			r.Health, r.Status = Pending, "stale"
-			r.Message = fmt.Sprintf("no successful sync for %s (refresh every %s); is the operator running?", now.Sub(r.LastSync).Round(time.Minute), r.Refresh)
+			r.Message = fmt.Sprintf("no successful sync for %s (refresh every %s); is the %s running?", now.Sub(r.LastSync).Round(time.Minute), r.Refresh, controllerName(k))
 		}
 	}
 	if r.Generation > 0 && r.Observed > 0 && r.Observed < r.Generation && r.Health == Healthy {
@@ -486,7 +611,23 @@ func parseOne(k Kind, it obj, now time.Time) Resource {
 	if r.Lease != nil && !r.Lease.Expires.IsZero() && r.Lease.Expires.Before(now) {
 		r.Health, r.Status, r.Message = Failing, "failing", "lease expired "+now.Sub(r.Lease.Expires).Round(time.Minute).String()+" ago"
 	}
+	if r.Cert != nil {
+		certHealth(&r, now)
+	}
 	return r
+}
+
+func controllerName(k Kind) string {
+	switch k.FamilyName() {
+	case FamilyESO:
+		return "External Secrets Operator"
+	case FamilyCertManager:
+		if k.APIGroup() == GroupPKIIssuer {
+			return "Infisical PKI issuer"
+		}
+		return "cert-manager"
+	}
+	return "operator"
 }
 
 // ConditionFailed reports whether a condition signals a failure. Most conditions
@@ -537,16 +678,24 @@ type Result struct {
 	Errors    map[string]error
 }
 
-// Fetch lists every kind concurrently. It fails only if no kind could be
-// read at all and at least one returned a real error.
+// fetchParallel bounds concurrent kubectl processes.
+const fetchParallel = 6
+
+// Fetch lists every kind concurrently, keeps the External Secrets and
+// cert-manager resources that use Infisical, and links them to their
+// stores/issuers. It fails only if no kind could be read at all and at
+// least one returned a real error.
 func Fetch(ctx context.Context, l Lister, now time.Time) (Result, error) {
 	res := Result{Context: l.Context(), Errors: map[string]error{}}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	sem := make(chan struct{}, fetchParallel)
 	for _, k := range Kinds {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
 			data, err := l.List(ctx, k)
 			var items []Resource
 			if err == nil {
@@ -556,15 +705,16 @@ func Fetch(ctx context.Context, l Lister, now time.Time) (Result, error) {
 			defer mu.Unlock()
 			switch {
 			case errors.Is(err, ErrNotInstalled):
-				res.Missing = append(res.Missing, k.Kind)
+				res.Missing = append(res.Missing, k.ID())
 			case err != nil:
-				res.Errors[k.Kind] = err
+				res.Errors[k.ID()] = err
 			default:
 				res.Resources = append(res.Resources, items...)
 			}
 		}()
 	}
 	wg.Wait()
+	res.Resources = link(res.Resources)
 	sort.Strings(res.Missing)
 	sort.SliceStable(res.Resources, func(i, j int) bool {
 		a, b := res.Resources[i], res.Resources[j]
@@ -578,15 +728,32 @@ func Fetch(ctx context.Context, l Lister, now time.Time) (Result, error) {
 	})
 	if len(res.Errors) > 0 && len(res.Missing)+len(res.Errors) == len(Kinds) {
 		for _, k := range Kinds {
-			if err, ok := res.Errors[k.Kind]; ok {
+			if err, ok := res.Errors[k.ID()]; ok {
 				return res, err
 			}
 		}
 	}
 	if len(res.Missing) == len(Kinds) {
-		return res, errors.New("the Infisical operator CRDs are not installed in this cluster")
+		return res, errors.New("neither the Infisical operator, External Secrets Operator nor cert-manager CRDs are installed in this cluster")
 	}
 	return res, nil
+}
+
+// Installed reports whether any CRD of the family exists in the cluster.
+func (r Result) Installed(family string) bool {
+	for _, k := range Kinds {
+		if k.FamilyName() != family {
+			continue
+		}
+		missing := false
+		for _, m := range r.Missing {
+			missing = missing || m == k.ID()
+		}
+		if !missing {
+			return true
+		}
+	}
+	return false
 }
 
 // Matches reports whether a source refers to the given project and folder:

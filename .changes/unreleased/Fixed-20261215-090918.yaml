@@ -1,0 +1,3 @@
+kind: Fixed
+body: Describe views no longer print a stray colon on the continuation lines of multi-line fields, and a recursive operator source on / shows as prod:/** instead of prod://**.
+time: 2026-12-15T09:09:18.573809936-06:00

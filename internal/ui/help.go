@@ -80,7 +80,7 @@ func newHelpView(a *App) *helpView {
 	key(":identities", "Machine identities; enter shows universal-auth client secrets")
 	key(":pulse", "One-screen health overview")
 	key(":cr / R", "Secret change requests: enter shows the diff (values hidden; v shows them), a approves, r rejects. Never merges")
-	key(":k8s / K", "Infisical operator resources (InfisicalStaticSecret, …Push, …DynamicSecretLease, Auth, Connection, legacy v1alpha1); K in secrets shows who syncs this folder; o opens the source")
+	key(":k8s / K", "Kubernetes resources using Infisical: operator CRDs, External Secrets stores/ExternalSecrets/PushSecrets, cert-manager issuers/certificates; f filters by kind, K in secrets shows who uses this folder; o opens the source")
 	key(":gateways", "Gateways and relays: unreachable or never registered")
 	key(":connections", "App connections: failed credential rotation, dead gateway, failing syncs/rotations using them")
 	key(":history", "Recent places and commands; ↑/↓ in the command bar recalls commands")
