@@ -1,0 +1,3 @@
+kind: Added
+body: infi9 xray --namespace NS (or -n NS, or infi9 xray NS) prints a namespace's Infisical flowchart and problems to the terminal, without the TUI or Infisical credentials; --format tree, mermaid, svg or json; exit code 0/1/2 by problem severity. Without a namespace it lists the namespaces using Infisical.
+time: 2026-12-15T13:59:51.16356669-06:00
