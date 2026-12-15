@@ -406,7 +406,7 @@ func kubeDescribe(a *App, x kube.Resource, node *kube.Node) {
 			f.raw(fmt.Sprintf("%s%-5s %s%s %s%s %s", tag(col), c.Status, tag(colInfoLabel), tview.Escape(strings.TrimPrefix(c.Type, kube.Group+"/")),
 				tag(colDim), age(c.LastTransitionTime)+" ago", tag(colInfoValue)+tview.Escape(oneLine(c.Message, 100))))
 		}
-		f.raw("\n" + tag(colDim) + "infi9 only runs `kubectl get` on these resources and on pods, workloads, Ingresses and events (references and metadata only); it never reads Secret or ConfigMap contents.")
+		f.raw("\n" + tag(colDim) + "infi9 never reads Secret or ConfigMap contents: it runs `kubectl get` on these resources, and on pods, workloads, Ingresses and events for references and metadata only.")
 		return f.String()
 	}
 	a.push(iv)
