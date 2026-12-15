@@ -218,7 +218,7 @@ func TestKubernetesView(t *testing.T) {
 	h.waitFor("secrets.infisical.com/v1beta1")
 	h.waitFor("2 deployment(s): api/gateway, api/worker")
 	h.waitFor("LastReconcileStatus")
-	h.waitFor("never reads Kubernetes Secrets")
+	h.waitFor("never reads Secret or ConfigMap contents")
 	h.snapshot("k8s-describe")
 	h.key(tcell.KeyEscape)
 	h.typ("o")
