@@ -403,6 +403,12 @@ func boxLines(n *Node) ([3]string, string) {
 	} else if n.Pods > 0 && n.Detail != "" {
 		lines[2] = n.Detail
 	}
+	if len(n.Problems) > 0 {
+		lines[2] = "⚠ " + n.Problems[0].Text
+		if len(n.Problems) > 1 {
+			lines[2] = fmt.Sprintf("⚠ %d problems: %s", len(n.Problems), n.Problems[0].Text)
+		}
+	}
 	return lines, n.Status
 }
 
@@ -416,6 +422,7 @@ const (
 	CellName
 	CellStatus
 	CellDetail
+	CellProblem
 )
 
 // Cell is one character of the rendered chart.
@@ -535,7 +542,11 @@ func (L *Layout) Render() [][]Cell {
 		}
 		write(y0+2, clip(b.Lines[1], inner), CellName, 0)
 		if b.H > 4 {
-			write(y0+3, clip(b.Lines[2], inner), CellDetail, 0)
+			kind := CellDetail
+			if len(b.Node.Problems) > 0 {
+				kind = CellProblem
+			}
+			write(y0+3, clip(b.Lines[2], inner), kind, 0)
 		}
 	}
 	return grid
@@ -546,9 +557,9 @@ func (L *Layout) Render() [][]Cell {
 // Order: horizontal, vertical, ┌ ┐ └ ┘.
 func boxStyle(n *Node) [6]rune {
 	switch {
-	case n.Res != nil:
+	case n.Class == ClassResource:
 		return [6]rune{'─', '│', '╭', '╮', '╰', '╯'}
-	case n.Pods > 0:
+	case n.Class == ClassConsumer:
 		return [6]rune{'═', '║', '╔', '╗', '╚', '╝'}
 	}
 	return [6]rune{'┄', '┆', '┌', '┐', '└', '┘'}
@@ -606,9 +617,9 @@ func (g *Graph) Mermaid(namespace string) string {
 		label = strings.ReplaceAll(label, `"`, "#quot;")
 		open, close := "(", ")"
 		switch {
-		case bx.Node.Res == nil && bx.Node.Pods > 0:
+		case bx.Node.Class == ClassConsumer:
 			open, close = "[[", "]]"
-		case bx.Node.Res == nil:
+		case bx.Node.Class == ClassData:
 			open, close = "[(", ")]"
 		}
 		fmt.Fprintf(&b, "  %s%s\"%s\"%s\n", id[i], open, label, close)

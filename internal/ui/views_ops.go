@@ -753,37 +753,45 @@ func newPulseView(a *App) *tableView {
 			})
 		}
 		if a.opts.Kube != nil && a.opts.KubeInPulse {
-			run(func() {
-				res, err := kube.Fetch(ctx, a.opts.Kube, time.Now())
-				if err != nil {
-					addLine(line{key: "9k8s", area: "Kubernetes", status: "not readable", detail: oneLine(err.Error(), 60), color: colDim})
-					return
+			clusters := a.kubeClusters()
+			for i, l := range clusters {
+				key := fmt.Sprintf("9k8s%02d", i)
+				area := "Kubernetes"
+				if len(clusters) > 1 {
+					area = "K8s " + pick(l.Context(), "current")
 				}
-				var failing, pending, deprecated int
-				for _, r := range res.Resources {
-					switch r.Health {
-					case kube.Failing:
-						failing++
-					case kube.Pending:
-						pending++
+				run(func() {
+					res, err := kube.Fetch(ctx, l, time.Now())
+					if err != nil {
+						addLine(line{key: key, area: area, status: "not readable", detail: oneLine(err.Error(), 60), color: colDim})
+						return
 					}
-					if r.Kind.Deprecated != "" {
-						deprecated++
+					var failing, pending, deprecated int
+					for _, r := range res.Resources {
+						switch r.Health {
+						case kube.Failing:
+							failing++
+						case kube.Pending:
+							pending++
+						}
+						if r.Kind.Deprecated != "" {
+							deprecated++
+						}
 					}
-				}
-				color := colOK
-				if pending > 0 {
-					color = colWarn
-				}
-				if failing > 0 {
-					color = colErr
-				}
-				detail := pick(res.Context, "current context")
-				if deprecated > 0 {
-					detail += fmt.Sprintf(", %d on deprecated CRDs", deprecated)
-				}
-				addLine(line{key: "9k8s", area: "Kubernetes", status: fmt.Sprintf("%d failing, %d pending/stale of %d", failing, pending, len(res.Resources)), detail: detail, color: color})
-			})
+					color := colOK
+					if pending > 0 {
+						color = colWarn
+					}
+					if failing > 0 {
+						color = colErr
+					}
+					detail := pick(res.Context, "current context")
+					if deprecated > 0 {
+						detail += fmt.Sprintf(", %d on deprecated CRDs", deprecated)
+					}
+					addLine(line{key: key, area: area, status: fmt.Sprintf("%d failing, %d pending/stale of %d", failing, pending, len(res.Resources)), detail: detail, color: color})
+				})
+			}
 		}
 		run(func() {
 			gws, _, err := report.Gateways(ctx, api, time.Now())

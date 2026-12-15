@@ -53,6 +53,13 @@ type Options struct {
 	Kube kube.Lister
 	// KubeInPulse adds the cluster to :pulse.
 	KubeInPulse bool
+	// KubeClusters are the clusters :pulse checks (default: Kube).
+	KubeClusters []kube.Lister
+	// KubeFor builds the reader for another kubeconfig context (:kctx).
+	KubeFor func(context string) kube.Lister
+	// ExportDir is where exports (SVG charts) are written ("" = the
+	// working directory).
+	ExportDir string
 }
 
 func removed(v view) {
@@ -570,7 +577,8 @@ var commands = []struct {
 	{[]string{"history", "hist"}, "Recently visited places and commands"},
 	{[]string{"cr", "changes", "changerequests"}, "Secret change requests (approval workflows)"},
 	{[]string{"k8s", "kube", "operator"}, "Kubernetes resources using Infisical (operator, External Secrets, cert-manager)"},
-	{[]string{"xray", "tree"}, "A namespace's Infisical flows as a flowchart, down to the pods (:xray NAMESPACE)"},
+	{[]string{"xray", "tree"}, "A namespace's Infisical flows as a flowchart, down to the pods, with problems found (:xray NAMESPACE)"},
+	{[]string{"kctx", "cluster", "clusters"}, "Switch the Kubernetes cluster (kubeconfig context) for :k8s and :xray (:kctx NAME)"},
 	{[]string{"help", "h"}, "Key bindings"},
 	{[]string{"q", "quit", "q!", "exit"}, "Quit"},
 }
@@ -628,6 +636,15 @@ func (a *App) runCommand(line string) {
 			return
 		}
 		a.push(newKubeView(a, nil))
+	case is("kctx", "kcontext", "cluster", "clusters"):
+		switch {
+		case a.opts.Kube == nil:
+			a.flash(colWarn, "kubernetes is not configured")
+		case arg != "":
+			a.switchKubeContext(arg)
+		default:
+			a.push(newKubeContextsView(a))
+		}
 	case is("xray", "tree"):
 		switch {
 		case a.opts.Kube == nil:

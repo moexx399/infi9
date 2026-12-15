@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -22,6 +24,10 @@ type xrayView struct {
 	ns     string
 	pages  *tview.Pages
 	flow   *flowCanvas
+	probs  *tview.TextView
+	fpage  *tview.Flex
+	issues []kube.ProblemRef
+	issueN int
 	tree   bool // tree mode
 	graph  *kube.Graph
 	tv     *tview.TreeView
@@ -38,7 +44,11 @@ type xrayView struct {
 func newXrayView(a *App, ns string) *xrayView {
 	v := &xrayView{a: a, ns: ns, tv: tview.NewTreeView(), nodes: map[*tview.TreeNode]*kube.Node{}, texts: map[*tview.TreeNode][2]string{},
 		pages: tview.NewPages(), flow: newFlowCanvas()}
-	v.pages.AddPage("flow", v.flow, true, true)
+	v.probs = tview.NewTextView().SetDynamicColors(true).SetWrap(false)
+	v.probs.SetBorder(true).SetBorderColor(colBorder).SetTitleAlign(tview.AlignLeft).SetBorderPadding(0, 0, 1, 1)
+	v.probs.SetBackgroundColor(colBg)
+	v.fpage = tview.NewFlex().SetDirection(tview.FlexRow).AddItem(v.flow, 0, 1, true)
+	v.pages.AddPage("flow", v.fpage, true, true)
 	v.pages.AddPage("tree", v.tv, true, false)
 	// Color tags would override the cursor's foreground, so the selected
 	// line is shown as plain text (black on aqua, like table rows).
@@ -60,15 +70,9 @@ func newXrayView(a *App, ns string) *xrayView {
 		switch {
 		case !ok:
 		case n.Res != nil:
-			kubeDescribe(a, *n.Res)
-		case n.Pods > 0:
-			msg := fmt.Sprintf("%s %s: %d of %d pod(s) ready", n.Kind, n.Ref(), n.Ready, n.Pods)
-			if n.Detail != "" {
-				msg += " (" + n.Detail + ")"
-			}
-			a.flash(colFlashInfo, msg)
-		default:
-			a.flash(colFlashInfo, fmt.Sprintf("%s %s: written by the resource above; infi9 never reads Secret or ConfigMap contents", n.Kind, n.Ref()))
+			kubeDescribe(a, *n.Res, n)
+		case v.graph != nil:
+			nodeDescribe(a, v.graph, n)
 		}
 	}
 	v.acts = []action{
@@ -121,10 +125,101 @@ func newXrayView(a *App, ns string) *xrayView {
 				n.SetExpanded(!n.IsExpanded())
 			}
 		}),
+		runeAct('p', "Next problem", func() {
+			if len(v.issues) == 0 {
+				a.flash(colOK, "no problems found in "+v.ns)
+				return
+			}
+			pr := v.issues[v.issueN%len(v.issues)]
+			v.issueN++
+			v.selectNode(pr.Node.Key)
+			a.flash(problemColor(pr.Problem.Sev), fmt.Sprintf("%d/%d %s %s: %s", (v.issueN-1)%len(v.issues)+1, len(v.issues), pr.Node.Kind, pr.Node.Ref(), pr.Problem.Text))
+		}),
+		runeAct('e', "Export SVG", func() {
+			if v.graph == nil {
+				return
+			}
+			name := fmt.Sprintf("infi9-%s-%s.svg", safeName(pick(v.ctx, "cluster")), safeName(v.ns))
+			path := filepath.Join(pick(a.opts.ExportDir, "."), name)
+			svg := v.graph.Flow(v.ns).SVG(pick(v.ctx, "current context") + " / " + v.ns)
+			if err := os.WriteFile(path, []byte(svg), 0o644); err != nil {
+				a.flash(colErr, "export failed: "+err.Error())
+				return
+			}
+			if abs, err := filepath.Abs(path); err == nil {
+				path = abs
+			}
+			a.flash(colOK, "Wrote "+path)
+		}),
 		runeAct('n', "Namespaces", func() { a.push(newXrayNamespacesView(a)) }),
 	}
 	v.acts[5].label = "space"
 	return v
+}
+
+// selectNode selects a node in the chart and the tree.
+func (v *xrayView) selectNode(key string) {
+	if v.flow.layout != nil {
+		for i, b := range v.flow.layout.Boxes {
+			if b.Node != nil && b.Node.Key == key {
+				v.flow.sel, v.flow.follow = i, true
+			}
+		}
+	}
+	for tn, node := range v.nodes {
+		if node.Key == key {
+			v.tv.SetCurrentNode(tn)
+			v.highlight(tn)
+			break
+		}
+	}
+}
+
+func safeName(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '/' || r == ':' || r == ' ' || r == '\\' {
+			return '_'
+		}
+		return r
+	}, s)
+}
+
+// showProblems fills the panel under the chart.
+func (v *xrayView) showProblems(notes kube.Notes) {
+	v.fpage.Clear().AddItem(v.flow, 0, 1, true)
+	var lines []string
+	for i, pr := range v.issues {
+		if i == 6 {
+			lines = append(lines, fmt.Sprintf("%s… %d more (p walks them all)", tag(colDim), len(v.issues)-6))
+			break
+		}
+		lines = append(lines, fmt.Sprintf("%s%-8s %s%s %s%s", tag(problemColor(pr.Problem.Sev)), problemLabel(pr.Problem.Sev), tag(colInfoLabel), pr.Node.Kind,
+			tag(colInfoValue), tview.Escape(pr.Node.Ref()+": "+pr.Problem.Text)))
+	}
+	var off []string
+	if notes.Workloads != nil && notes.Pods == nil {
+		off = append(off, "reload check off (workloads not readable)")
+	}
+	if notes.SecretMeta != nil {
+		if errors.Is(notes.SecretMeta, kube.ErrSecretMetadataOff) {
+			off = append(off, "stale-pod check off (kubernetes.secretMetadata)")
+		} else {
+			off = append(off, "stale-pod check off (Secret metadata not readable)")
+		}
+	}
+	if len(off) > 0 {
+		lines = append(lines, tag(colDim)+strings.Join(off, "; "))
+	}
+	if len(lines) == 0 {
+		return
+	}
+	title := fmt.Sprintf(" %sProblems%s[%d[] ", tag(colTitle), tag(colCounter), len(v.issues))
+	if len(v.issues) == 0 {
+		title = fmt.Sprintf(" %sNo problems found ", tag(colOK))
+	}
+	v.probs.SetTitle(title)
+	v.probs.SetText(strings.Join(lines, "\n"))
+	v.fpage.AddItem(v.probs, len(lines)+2, 0, false)
 }
 
 func (v *xrayView) primitiveFocus() tview.Primitive {
@@ -172,21 +267,12 @@ func (v *xrayView) reload() {
 	g := v.gen
 	ns := v.ns
 	v.a.load(func(ctx context.Context, _ infisical.API) (func(), error) {
-		res, err := kube.Fetch(ctx, l, time.Now())
+		res, graph, notes, err := kube.Inspect(ctx, l, ns, time.Now())
 		if err != nil {
 			return nil, err
 		}
-		var pods []kube.Pod
-		var podErr error
-		if pl, ok := l.(kube.PodLister); ok {
-			var data []byte
-			if data, podErr = pl.ListPods(ctx, ns); podErr == nil {
-				pods, podErr = kube.ParsePods(data)
-			}
-		} else {
-			podErr = errors.New("this cluster reader cannot list pods")
-		}
-		graph := kube.BuildGraph(res.Resources, pods)
+		podErr := notes.Pods
+		issues := graph.Problems(ns)
 		tree := graph.Tree(ns)
 		flow := graph.Flow(ns)
 		return func() {
@@ -196,12 +282,16 @@ func (v *xrayView) reload() {
 			v.ctx = res.Context
 			v.graph = graph
 			v.flow.set(flow)
+			v.issues, v.issueN = issues, 0
+			v.showProblems(notes)
 			v.render(tree)
 			switch {
 			case podErr != nil:
 				v.a.flash(colWarn, "pods not readable, workloads not shown: "+oneLine(podErr.Error(), 90))
 			case len(tree) == 0:
 				v.a.flash(colFlashInfo, "nothing in namespace "+ns+" uses Infisical")
+			case len(issues) > 0:
+				v.a.flash(problemColor(issues[0].Problem.Sev), fmt.Sprintf("%d problem(s) in %s; p walks them", len(issues), ns))
 			default:
 				v.a.flash(colOK, fmt.Sprintf("%d node(s) in %s; infi9 reads pods only for their Secret/ConfigMap references", v.count, ns))
 			}
@@ -307,8 +397,8 @@ func newXrayNamespacesView(a *App) *tableView {
 		}
 	}
 	v.acts = []action{
-		keyAct(tcell.KeyEnter, "enter", "Tree (xray)", open),
-		runeAct('t', "Tree (xray)", open),
+		keyAct(tcell.KeyEnter, "enter", "Flowchart (xray)", open),
+		runeAct('t', "Flowchart (xray)", open),
 	}
 	v.fetch = func(ctx context.Context, _ infisical.API) (func(), error) {
 		l := a.opts.Kube

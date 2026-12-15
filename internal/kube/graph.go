@@ -1,37 +1,12 @@
 package kube
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 )
-
-// PodLister lists pods in a namespace ("" = all) as `kubectl get pods -o json`.
-type PodLister interface {
-	ListPods(ctx context.Context, namespace string) ([]byte, error)
-}
-
-// PodArgs are the kubectl arguments for listing pods.
-func (k *Kubectl) PodArgs(namespace string) []string {
-	args := []string{}
-	if k.KubeCtx != "" {
-		args = append(args, "--context", k.KubeCtx)
-	}
-	args = append(args, "get", "pods", "-o", "json", "--request-timeout=20s")
-	if namespace != "" {
-		args = append(args, "--namespace", namespace)
-	} else {
-		args = append(args, "--all-namespaces")
-	}
-	return args
-}
-
-// ListPods implements PodLister.
-func (k *Kubectl) ListPods(ctx context.Context, namespace string) ([]byte, error) {
-	return k.run(ctx, k.PodArgs(namespace))
-}
 
 // Pod is what infi9 keeps of a pod: which Secrets and ConfigMaps it mounts
 // or reads into env, and its owner. Everything else in the pod spec,
@@ -44,6 +19,9 @@ type Pod struct {
 	Reason     string // e.g. CrashLoopBackOff, CreateContainerConfigError
 	Secrets    []string
 	ConfigMaps []string
+	EnvSecrets []string  // Secrets read into env (env/envFrom): fixed until the container restarts
+	Started    time.Time // oldest running container start (or the pod's)
+	Missing    []Missing // Secrets/ConfigMaps (or keys) the kubelet could not find
 }
 
 type podJSON struct {
@@ -88,11 +66,16 @@ type podJSON struct {
 			Type   string `json:"type"`
 			Status string `json:"status"`
 		} `json:"conditions"`
+		StartTime         string `json:"startTime"`
 		ContainerStatuses []struct {
 			State struct {
 				Waiting *struct {
-					Reason string `json:"reason"`
+					Reason  string `json:"reason"`
+					Message string `json:"message"`
 				} `json:"waiting"`
+				Running *struct {
+					StartedAt string `json:"startedAt"`
+				} `json:"running"`
 			} `json:"state"`
 		} `json:"containerStatuses"`
 	} `json:"status"`
@@ -139,12 +122,13 @@ func ParsePods(data []byte) ([]Pod, error) {
 				p.Workload = "Deployment/" + strings.TrimSuffix(o.Name, "-"+hash)
 			}
 		}
-		secrets, cms := map[string]bool{}, map[string]bool{}
+		secrets, cms, envSecrets := map[string]bool{}, map[string]bool{}, map[string]bool{}
 		for _, cs := range [][]containerJSON{it.Spec.Containers, it.Spec.InitContainers, it.Spec.EphemeralContainers} {
 			for _, c := range cs {
 				for _, e := range c.Env {
 					if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil {
 						secrets[e.ValueFrom.SecretKeyRef.Name] = true
+						envSecrets[e.ValueFrom.SecretKeyRef.Name] = true
 					}
 					if e.ValueFrom != nil && e.ValueFrom.ConfigMapKeyRef != nil {
 						cms[e.ValueFrom.ConfigMapKeyRef.Name] = true
@@ -153,6 +137,7 @@ func ParsePods(data []byte) ([]Pod, error) {
 				for _, e := range c.EnvFrom {
 					if e.SecretRef != nil {
 						secrets[e.SecretRef.Name] = true
+						envSecrets[e.SecretRef.Name] = true
 					}
 					if e.ConfigMapRef != nil {
 						cms[e.ConfigMapRef.Name] = true
@@ -181,15 +166,24 @@ func ParsePods(data []byte) ([]Pod, error) {
 				}
 			}
 		}
-		p.Secrets, p.ConfigMaps = sortedKeys(secrets), sortedKeys(cms)
+		p.Secrets, p.ConfigMaps, p.EnvSecrets = sortedKeys(secrets), sortedKeys(cms), sortedKeys(envSecrets)
+		p.Started = ts(it.Status.StartTime)
 		for _, c := range it.Status.Conditions {
 			if c.Type == "Ready" {
 				p.Ready = c.Status == "True"
 			}
 		}
 		for _, cs := range it.Status.ContainerStatuses {
-			if w := cs.State.Waiting; w != nil && w.Reason != "" && p.Reason == "" {
-				p.Reason = w.Reason
+			if w := cs.State.Waiting; w != nil {
+				if w.Reason != "" && p.Reason == "" {
+					p.Reason = w.Reason
+				}
+				p.Missing = append(p.Missing, parseMissing(w.Message)...)
+			}
+			if r := cs.State.Running; r != nil {
+				if t := ts(r.StartedAt); !t.IsZero() && (p.Started.IsZero() || t.Before(p.Started) || p.Started.Equal(ts(it.Status.StartTime))) {
+					p.Started = t
+				}
 			}
 		}
 		if p.Reason == "" && !p.Ready {
@@ -211,6 +205,26 @@ func sortedKeys(m map[string]bool) []string {
 	return out
 }
 
+// Node classes.
+const (
+	ClassResource = iota // an Infisical operator / ESO / cert-manager resource
+	ClassData            // a Secret or ConfigMap
+	ClassConsumer        // a workload or Ingress using one
+)
+
+// Problem severities.
+const (
+	SevInfo = iota
+	SevWarn
+	SevCrit
+)
+
+// Problem is something wrong found by looking at the namespace as a whole.
+type Problem struct {
+	Sev  int
+	Text string
+}
+
 // Node is one box in the graph: an Infisical-related resource, a Secret or
 // ConfigMap it writes or reads, or a workload using one.
 type Node struct {
@@ -218,12 +232,38 @@ type Node struct {
 	Kind      string // label: StaticSecret, Secret, Deployment...
 	Namespace string
 	Name      string
+	Class     int
 	Health    Health
 	Status    string
 	Detail    string
 	Res       *Resource // nil for Secrets, ConfigMaps and workloads
 	Pods      int       // workloads
 	Ready     int
+	PodNames  []string
+	Started   time.Time         // workloads: oldest pod start
+	Uses      map[string]string // workloads: data node key -> "env", "volume" or "tls"
+	Workload  *Workload         // workloads, when Deployments etc. are readable
+	Updated   time.Time         // Secrets, with kubernetes.secretMetadata
+	Missing   bool              // a Secret/ConfigMap pods need that does not exist
+	Problems  []Problem
+}
+
+func (n *Node) addProblem(sev int, text string) {
+	for _, p := range n.Problems {
+		if p.Text == text {
+			return
+		}
+	}
+	n.Problems = append(n.Problems, Problem{sev, text})
+	sort.SliceStable(n.Problems, func(i, j int) bool { return n.Problems[i].Sev > n.Problems[j].Sev })
+}
+
+// Worst is the highest problem severity, or -1.
+func (n *Node) Worst() int {
+	if len(n.Problems) == 0 {
+		return -1
+	}
+	return n.Problems[0].Sev
 }
 
 // Ref is namespace/name or name.
@@ -255,17 +295,43 @@ func (g *Graph) objNode(kind, ref string) string {
 	ns, name, _ := strings.Cut(ref, "/")
 	key := kind + "/" + ns + "/" + name
 	if g.Nodes[key] == nil {
-		g.Nodes[key] = &Node{Key: key, Kind: kind, Namespace: ns, Name: name, Health: Healthy}
+		g.Nodes[key] = &Node{Key: key, Kind: kind, Namespace: ns, Name: name, Health: Healthy, Class: ClassData}
 	}
 	return key
 }
 
-// BuildGraph builds the graph from Fetch's resources and (optionally) pods.
+// Inputs are what Build reads besides the custom resources. Everything
+// except Pods is optional; the *Read flags say whether a list was readable
+// (an empty list then means "none").
+type Inputs struct {
+	Namespace     string // the namespace Workloads, Ingresses, Events and SecretTimes belong to
+	Pods          []Pod
+	PodsRead      bool
+	Workloads     []Workload
+	WorkloadsRead bool
+	Ingresses     []Ingress
+	Events        []Event
+	SecretTimes   map[string]time.Time
+	Now           time.Time
+}
+
+// BuildGraph builds the graph from Fetch's resources and pods.
 func BuildGraph(resources []Resource, pods []Pod) *Graph {
+	return Build(resources, Inputs{Pods: pods, PodsRead: pods != nil})
+}
+
+// Build builds the graph and looks for problems: missing Secrets, workloads
+// that won't pick up Secret changes, pods running old Secret values, and
+// Secrets nothing uses.
+func Build(resources []Resource, in Inputs) *Graph {
+	if in.Now.IsZero() {
+		in.Now = time.Now()
+	}
+	pods := in.Pods
 	g := &Graph{Nodes: map[string]*Node{}, children: map[string][]string{}, parents: map[string][]string{}}
 	for i := range resources {
 		r := &resources[i]
-		g.Nodes[r.Key()] = &Node{Key: r.Key(), Kind: r.Kind.Short, Namespace: r.Namespace, Name: r.Name, Health: r.Health, Status: r.Status, Detail: nodeDetail(r), Res: r}
+		g.Nodes[r.Key()] = &Node{Key: r.Key(), Kind: r.Kind.Short, Namespace: r.Namespace, Name: r.Name, Class: ClassResource, Health: r.Health, Status: r.Status, Detail: nodeDetail(r), Res: r}
 	}
 	for i := range resources {
 		r := &resources[i]
@@ -286,40 +352,106 @@ func BuildGraph(resources []Resource, pods []Pod) *Graph {
 			g.edge(r.Key(), g.objNode(kind, ref))
 		}
 	}
+	// Pods that need a missing Secret/ConfigMap: add it when an Infisical
+	// resource is supposed to write it or the pod otherwise uses the graph.
+	podMissing := map[string][]Missing{}
 	for _, p := range pods {
-		uses := map[string]bool{}
-		for _, s := range p.Secrets {
-			if g.Nodes["Secret/"+p.Namespace+"/"+s] != nil {
-				uses["Secret/"+p.Namespace+"/"+s] = true
+		podMissing[p.Name] = append(podMissing[p.Name], p.Missing...)
+	}
+	for _, e := range in.Events {
+		if e.Kind == "Pod" && (e.Reason == "FailedMount" || e.Reason == "Failed") {
+			podMissing[e.Name] = append(podMissing[e.Name], parseMissing(e.Message)...)
+		}
+	}
+	for _, p := range pods {
+		uses := map[string]string{}
+		mark := func(kind, name, how string) {
+			key := kind + "/" + p.Namespace + "/" + name
+			if g.Nodes[key] != nil && uses[key] != "env" {
+				uses[key] = how
 			}
+		}
+		env := map[string]bool{}
+		for _, s := range p.EnvSecrets {
+			env[s] = true
+		}
+		for _, s := range p.Secrets {
+			mark("Secret", s, map[bool]string{true: "env", false: "volume"}[env[s]])
 		}
 		for _, c := range p.ConfigMaps {
-			if g.Nodes["ConfigMap/"+p.Namespace+"/"+c] != nil {
-				uses["ConfigMap/"+p.Namespace+"/"+c] = true
-			}
+			mark("ConfigMap", c, "volume")
 		}
-		if len(uses) == 0 {
+		missing := podMissing[p.Name]
+		if len(uses) == 0 && len(missing) == 0 {
 			continue
+		}
+		related := len(uses) > 0
+		for _, m := range missing {
+			related = related || g.Nodes[m.Kind+"/"+p.Namespace+"/"+m.Name] != nil
+		}
+		if !related {
+			continue // a pod with problems unrelated to Infisical
 		}
 		kind, name, _ := strings.Cut(p.Workload, "/")
 		key := kind + "/" + p.Namespace + "/" + name
 		w := g.Nodes[key]
 		if w == nil {
-			w = &Node{Key: key, Kind: kind, Namespace: p.Namespace, Name: name}
+			w = &Node{Key: key, Kind: kind, Namespace: p.Namespace, Name: name, Class: ClassConsumer, Uses: map[string]string{}}
 			g.Nodes[key] = w
 		}
 		w.Pods++
+		w.PodNames = append(w.PodNames, p.Name)
+		if !p.Started.IsZero() && (w.Started.IsZero() || p.Started.Before(w.Started)) {
+			w.Started = p.Started
+		}
 		if p.Ready {
 			w.Ready++
 		} else if w.Detail == "" || p.Reason != "" {
 			w.Detail = p.Reason
 		}
-		for k := range uses {
+		for k, how := range uses {
+			if w.Uses[k] != "env" {
+				w.Uses[k] = how
+			}
 			g.edge(k, key)
+		}
+		for _, m := range missing {
+			dk := g.objNode(m.Kind, p.Namespace+"/"+m.Name)
+			d := g.Nodes[dk]
+			g.edge(dk, key)
+			if m.Key != "" {
+				msg := fmt.Sprintf("has no key %q that %s %s needs", m.Key, kind, name)
+				d.addProblem(SevCrit, msg)
+				w.addProblem(SevCrit, fmt.Sprintf("%s %s has no key %q", m.Kind, m.Name, m.Key))
+				continue
+			}
+			d.Missing, d.Status = true, "missing"
+			if len(g.parents[dk]) == 0 {
+				d.addProblem(SevCrit, "does not exist, and no Infisical resource writes it")
+			} else {
+				d.addProblem(SevCrit, "does not exist yet: the resource writing it has not succeeded")
+			}
+			w.addProblem(SevCrit, fmt.Sprintf("can't start: %s %s not found", m.Kind, m.Name))
+		}
+	}
+	for _, ing := range in.Ingresses {
+		key := "Ingress/" + in.Namespace + "/" + ing.Name
+		for _, sname := range ing.Secrets {
+			dk := "Secret/" + in.Namespace + "/" + sname
+			if g.Nodes[dk] == nil {
+				continue
+			}
+			n := g.Nodes[key]
+			if n == nil {
+				n = &Node{Key: key, Kind: "Ingress", Namespace: in.Namespace, Name: ing.Name, Class: ClassConsumer, Health: Healthy, Status: "tls", Uses: map[string]string{}}
+				g.Nodes[key] = n
+			}
+			n.Uses[dk] = "tls"
+			g.edge(dk, key)
 		}
 	}
 	for _, n := range g.Nodes {
-		if n.Res == nil && n.Pods > 0 {
+		if n.Class == ClassConsumer && n.Pods > 0 {
 			n.Status = fmt.Sprintf("%d/%d ready", n.Ready, n.Pods)
 			switch {
 			case n.Ready == n.Pods:
@@ -333,16 +465,166 @@ func BuildGraph(resources []Resource, pods []Pod) *Graph {
 	}
 	// A Secret is as healthy as the worst resource writing it.
 	for _, n := range g.Nodes {
-		if n.Res != nil || n.Pods > 0 {
+		if n.Class != ClassData {
 			continue
 		}
 		for _, p := range g.parents[n.Key] {
-			if pn := g.Nodes[p]; pn.Health > n.Health {
+			if pn := g.Nodes[p]; pn.Class == ClassResource && pn.Health > n.Health {
 				n.Health = pn.Health
 			}
 		}
 	}
+	g.checkReload(in)
+	g.checkStale(in)
+	g.checkUnused(in)
+	for _, n := range g.Nodes {
+		switch n.Worst() {
+		case SevCrit:
+			n.Health = Failing
+		case SevWarn:
+			if n.Health == Healthy {
+				n.Health = Pending
+			}
+		}
+	}
 	return g
+}
+
+// writers returns the Infisical resources writing a data node.
+func (g *Graph) writers(dataKey string) []*Resource {
+	var out []*Resource
+	for _, p := range g.parents[dataKey] {
+		if n := g.Nodes[p]; n.Class == ClassResource {
+			out = append(out, n.Res)
+		}
+	}
+	return out
+}
+
+// checkReload flags workloads that read a refreshing Secret into env without
+// anything restarting them when it changes.
+func (g *Graph) checkReload(in Inputs) {
+	if !in.WorkloadsRead {
+		return
+	}
+	ws := map[string]*Workload{}
+	for i := range in.Workloads {
+		w := &in.Workloads[i]
+		ws[w.Kind+"/"+in.Namespace+"/"+w.Name] = w
+	}
+	for key, n := range g.Nodes {
+		w := ws[key]
+		if n.Class != ClassConsumer || w == nil {
+			continue
+		}
+		n.Workload = w
+		var stuck []string
+		operatorOnly := true
+		for dk, how := range n.Uses {
+			if how != "env" {
+				continue // mounted files follow the Secret (unless subPath)
+			}
+			name := g.Nodes[dk].Name
+			for _, r := range g.writers(dk) {
+				if r.Refresh <= 0 && !r.Instant && r.Kind.Role != "lease" {
+					continue // written once: nothing to pick up
+				}
+				operator := r.Kind.APIGroup() == Group
+				if ok, _ := w.reloads(name, operator); !ok {
+					stuck = append(stuck, name)
+					operatorOnly = operatorOnly && operator
+				}
+				break
+			}
+		}
+		if len(stuck) == 0 {
+			continue
+		}
+		sort.Strings(stuck)
+		fix := "annotate it " + AutoReloadAnnotation + `: "true" or use Reloader`
+		if !operatorOnly {
+			fix = `use Reloader (reloader.stakater.com/auto: "true")`
+		}
+		n.addProblem(SevWarn, fmt.Sprintf("won't restart when %s changes (read into env): %s", strings.Join(stuck, ", "), fix))
+	}
+}
+
+// checkStale flags workloads whose pods started before a Secret they read
+// into env last changed (needs kubernetes.secretMetadata).
+func (g *Graph) checkStale(in Inputs) {
+	if in.SecretTimes == nil {
+		return
+	}
+	for _, n := range g.Nodes {
+		if n.Class == ClassData && n.Namespace == in.Namespace {
+			n.Updated = in.SecretTimes[n.Name]
+		}
+	}
+	for _, n := range g.Nodes {
+		if n.Class != ClassConsumer || n.Started.IsZero() {
+			continue
+		}
+		var old []string
+		for dk, how := range n.Uses {
+			d := g.Nodes[dk]
+			if how == "env" && !d.Updated.IsZero() && d.Updated.After(n.Started.Add(time.Minute)) {
+				old = append(old, fmt.Sprintf("%s (changed %s ago)", d.Name, roundAge(in.Now.Sub(d.Updated))))
+			}
+		}
+		if len(old) > 0 {
+			sort.Strings(old)
+			n.addProblem(SevWarn, fmt.Sprintf("pods started %s ago still have the old values of %s: restart them", roundAge(in.Now.Sub(n.Started)), strings.Join(old, ", ")))
+		}
+	}
+}
+
+// checkUnused flags Secrets written by Infisical resources in the namespace
+// that nothing in it uses (only when pods were readable).
+func (g *Graph) checkUnused(in Inputs) {
+	if !in.PodsRead || in.Namespace == "" {
+		return
+	}
+	for key, n := range g.Nodes {
+		if n.Class != ClassData || n.Missing || n.Namespace != in.Namespace || len(g.children[key]) > 0 || len(g.writers(key)) == 0 {
+			continue
+		}
+		n.addProblem(SevInfo, "unused: no pod, Ingress or ExternalSecret in "+in.Namespace+" reads it")
+	}
+}
+
+func roundAge(d time.Duration) string {
+	switch {
+	case d >= 48*time.Hour:
+		return fmt.Sprintf("%dd", int(d.Hours()/24))
+	case d >= time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%dm", max(1, int(d.Minutes())))
+	}
+}
+
+// ProblemRef is a problem on a node in a namespace's chart.
+type ProblemRef struct {
+	Node    *Node
+	Problem Problem
+}
+
+// Problems lists the problems in a namespace's chart, worst first.
+func (g *Graph) Problems(namespace string) []ProblemRef {
+	in, _ := g.scope(namespace)
+	var out []ProblemRef
+	for k := range in {
+		for _, p := range g.Nodes[k].Problems {
+			out = append(out, ProblemRef{g.Nodes[k], p})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Problem.Sev != out[j].Problem.Sev {
+			return out[i].Problem.Sev > out[j].Problem.Sev
+		}
+		return out[i].Node.Key < out[j].Node.Key
+	})
+	return out
 }
 
 func nodeDetail(r *Resource) string {
@@ -514,7 +796,7 @@ func (g *Graph) sortKeys(keys []string) {
 				return r
 			}
 			return 3
-		case n.Kind == "Secret" || n.Kind == "ConfigMap":
+		case n.Class == ClassData:
 			return 4
 		}
 		return 5 // workloads
@@ -529,4 +811,13 @@ func (g *Graph) sortKeys(keys []string) {
 		}
 		return a.Ref() < b.Ref()
 	})
+}
+
+// Neighbors returns a node's parents and children, sorted.
+func (g *Graph) Neighbors(key string) (in, out []string) {
+	in = append(in, g.parents[key]...)
+	out = append(out, g.children[key]...)
+	g.sortKeys(in)
+	g.sortKeys(out)
+	return in, out
 }

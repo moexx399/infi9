@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -11,12 +12,17 @@ import (
 // Fake serves fixed lists per kind (tests and --demo).
 type Fake struct {
 	Ctx     string
-	Pods    []map[string]any // pod objects, filtered by namespace in ListPods
+	Pods    []map[string]any // pod objects, filtered by namespace
 	PodsErr error
-	Lists   map[string][]map[string]any // by Kind.ID()
-	Missing map[string]bool             // by Kind.ID()
-	Err     error
-	calls   atomic.Int32
+	// Objects serves GetJSON for other resources ("deployments.apps",
+	// "ingresses.networking.k8s.io", "events", ...), by namespace.
+	Objects map[string][]map[string]any
+	// SecretTimesByNS enables SecretTimes (nil = secret metadata off).
+	SecretTimesByNS map[string]map[string]time.Time
+	Lists           map[string][]map[string]any // by Kind.ID()
+	Missing         map[string]bool             // by Kind.ID()
+	Err             error
+	calls           atomic.Int32
 }
 
 // Calls returns how many lists were served (safe for concurrent use).
@@ -41,19 +47,47 @@ func (f *Fake) List(_ context.Context, k Kind) ([]byte, error) {
 	return json.Marshal(map[string]any{"items": items})
 }
 
-// ListPods implements PodLister.
-func (f *Fake) ListPods(_ context.Context, namespace string) ([]byte, error) {
+// GetJSON implements Getter. Field selectors on events are honored for
+// involvedObject.kind and involvedObject.name.
+func (f *Fake) GetJSON(_ context.Context, resource, namespace, fieldSelector string) ([]byte, error) {
 	f.calls.Add(1)
-	if f.PodsErr != nil {
-		return nil, f.PodsErr
+	if !getResources[resource] {
+		return nil, fmt.Errorf("kube: refusing to read %s", resource)
 	}
-	items := []map[string]any{}
-	for _, p := range f.Pods {
-		if md, _ := p["metadata"].(map[string]any); namespace == "" || md["namespace"] == namespace {
-			items = append(items, p)
+	items := f.Objects[resource]
+	if resource == "pods" {
+		if f.PodsErr != nil {
+			return nil, f.PodsErr
+		}
+		items = f.Pods
+	}
+	want := map[string]string{}
+	for _, kv := range strings.Split(fieldSelector, ",") {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			want[k] = v
 		}
 	}
-	return json.Marshal(map[string]any{"items": items})
+	out := []map[string]any{}
+	for _, it := range items {
+		md, _ := it["metadata"].(map[string]any)
+		if namespace != "" && md["namespace"] != namespace {
+			continue
+		}
+		io, _ := it["involvedObject"].(map[string]any)
+		if (want["involvedObject.kind"] != "" && io["kind"] != want["involvedObject.kind"]) || (want["involvedObject.name"] != "" && io["name"] != want["involvedObject.name"]) {
+			continue
+		}
+		out = append(out, it)
+	}
+	return json.Marshal(map[string]any{"items": out})
+}
+
+// SecretTimes implements SecretMetaReader.
+func (f *Fake) SecretTimes(_ context.Context, namespace string) (map[string]time.Time, error) {
+	if f.SecretTimesByNS == nil {
+		return nil, ErrSecretMetadataOff
+	}
+	return f.SecretTimesByNS[namespace], nil
 }
 
 // NewDemo returns a cluster matching infisical.NewDemo's projects.
@@ -83,7 +117,13 @@ func NewDemo(now time.Time) *Fake {
 	authRef := func(ns string) map[string]any { return map[string]any{"name": "infisical-auth", "namespace": ns} }
 	return &Fake{
 		Ctx:     "prod-eks",
-		Pods:    demoPods(),
+		Pods:    demoPods(now),
+		Objects: demoObjects(now),
+		SecretTimesByNS: map[string]map[string]time.Time{
+			"api": {"api-gateway-env": now.Add(-5 * day), "gateway-config": now.Add(-2 * time.Hour), "gateway-keys": now.Add(-6 * time.Minute),
+				"registry-credentials": now.Add(-20 * day), "gateway-internal-tls": now.Add(-20 * day), "orders-db-creds": now.Add(-20 * time.Minute)},
+			"web": {"storefront-env": now.Add(-3 * time.Hour), "storefront-tls": now.Add(-10 * day)},
+		},
 		Missing: map[string]bool{"InfisicalDynamicSecret": true},
 		Lists: map[string][]map[string]any{
 			"InfisicalStaticSecret": {
@@ -283,20 +323,22 @@ func withOwner(meta map[string]any, kind, name string) map[string]any {
 
 // demoPods: workloads using the demo's Secrets. The literal env value
 // (hunter2) must never surface: infi9 keeps only references.
-func demoPods() []map[string]any {
+func demoPods(now time.Time) []map[string]any {
+	started := now.Add(-3 * 24 * time.Hour).UTC().Format(time.RFC3339)
 	pod := func(ns, name, rsOrKind, owner, hash string, ready bool, waiting string, spec map[string]any) map[string]any {
 		labels := map[string]any{"app": name}
 		if hash != "" {
 			labels["pod-template-hash"] = hash
 		}
-		cs := map[string]any{"ready": ready, "state": map[string]any{"running": map[string]any{}}}
+		cs := map[string]any{"ready": ready, "state": map[string]any{"running": map[string]any{"startedAt": started}}}
 		if waiting != "" {
-			cs["state"] = map[string]any{"waiting": map[string]any{"reason": waiting}}
+			reason, msg, _ := strings.Cut(waiting, ": ")
+			cs["state"] = map[string]any{"waiting": map[string]any{"reason": reason, "message": msg}}
 		}
 		return map[string]any{
 			"metadata": map[string]any{"namespace": ns, "name": name, "labels": labels, "ownerReferences": []any{map[string]any{"kind": rsOrKind, "name": owner}}},
 			"spec":     spec,
-			"status":   map[string]any{"phase": "Running", "conditions": []any{map[string]any{"type": "Ready", "status": map[bool]string{true: "True", false: "False"}[ready]}}, "containerStatuses": []any{cs}},
+			"status":   map[string]any{"phase": "Running", "startTime": started, "conditions": []any{map[string]any{"type": "Ready", "status": map[bool]string{true: "True", false: "False"}[ready]}}, "containerStatuses": []any{cs}},
 		}
 	}
 	gateway := map[string]any{
@@ -313,14 +355,92 @@ func demoPods() []map[string]any {
 		"volumes": []any{map[string]any{"name": "mtls", "projected": map[string]any{"sources": []any{map[string]any{"secret": map[string]any{"name": "billing-mtls"}}}}}}}
 	shop := map[string]any{"containers": []any{map[string]any{"name": "web", "envFrom": []any{map[string]any{"secretRef": map[string]any{"name": "storefront-env"}}}}},
 		"volumes": []any{map[string]any{"name": "tls", "secret": map[string]any{"secretName": "storefront-tls"}}}}
+	checkout := map[string]any{"containers": []any{map[string]any{"name": "checkout", "envFrom": []any{
+		map[string]any{"secretRef": map[string]any{"name": "storefront-env"}}, map[string]any{"secretRef": map[string]any{"name": "checkout-env"}}}}}}
 	airflow := map[string]any{"containers": []any{map[string]any{"name": "scheduler", "envFrom": []any{map[string]any{"secretRef": map[string]any{"name": "airflow-connections"}}}}}}
 	return []map[string]any{
 		pod("api", "gateway-7c9f8d6b5-x2k4p", "ReplicaSet", "gateway-7c9f8d6b5", "7c9f8d6b5", true, "", gateway),
 		pod("api", "gateway-7c9f8d6b5-q8m1z", "ReplicaSet", "gateway-7c9f8d6b5", "7c9f8d6b5", true, "", gateway),
 		pod("api", "worker-5d4c7b9f8-hh2lt", "ReplicaSet", "worker-5d4c7b9f8", "5d4c7b9f8", false, "CrashLoopBackOff", worker),
 		pod("api", "orders-0", "StatefulSet", "orders", "", true, "", orders),
-		pod("billing", "billing-api-6b8d9c7f5-m4n2b", "ReplicaSet", "billing-api-6b8d9c7f5", "6b8d9c7f5", false, "CreateContainerConfigError", billing),
+		pod("billing", "billing-api-6b8d9c7f5-m4n2b", "ReplicaSet", "billing-api-6b8d9c7f5", "6b8d9c7f5", false, `CreateContainerConfigError: secret "billing-env" not found`, billing),
 		pod("web", "storefront-58f7c6d9b-p9z7w", "ReplicaSet", "storefront-58f7c6d9b", "58f7c6d9b", true, "", shop),
-		pod("data", "airflow-scheduler-0", "StatefulSet", "airflow-scheduler", "", false, "CreateContainerConfigError", airflow),
+		pod("data", "airflow-scheduler-0", "StatefulSet", "airflow-scheduler", "", false, `CreateContainerConfigError: secret "airflow-connections" not found`, airflow),
+		// Needs a Secret nothing writes (a typo, or a resource never created).
+		pod("web", "checkout-7f9d8c6b4-k2j8d", "ReplicaSet", "checkout-7f9d8c6b4", "7f9d8c6b4", false, `CreateContainerConfigError: secret "checkout-env" not found`, checkout),
 	}
+}
+
+// demoObjects: workloads (for reload annotations), an Ingress using a
+// certificate, and events.
+func demoObjects(now time.Time) map[string][]map[string]any {
+	wl := func(ns, name string, ann map[string]any) map[string]any {
+		return map[string]any{"metadata": map[string]any{"namespace": ns, "name": name, "annotations": ann}}
+	}
+	ev := func(ns, kind, name, typ, reason, msg string, ago time.Duration, count int) map[string]any {
+		return map[string]any{"metadata": map[string]any{"namespace": ns, "name": name + ".1"}, "involvedObject": map[string]any{"kind": kind, "name": name, "namespace": ns},
+			"type": typ, "reason": reason, "message": msg, "count": count, "lastTimestamp": now.Add(-ago).UTC().Format(time.RFC3339)}
+	}
+	return map[string][]map[string]any{
+		"deployments.apps": {
+			wl("api", "gateway", nil), // reads ESO-written gateway-config into env: needs Reloader
+			wl("api", "worker", map[string]any{AutoReloadAnnotation: "true"}),
+			wl("billing", "billing-api", map[string]any{"reloader.stakater.com/auto": "true"}),
+			wl("web", "storefront", map[string]any{AutoReloadAnnotation: "true"}),
+			wl("web", "checkout", map[string]any{AutoReloadAnnotation: "true"}),
+		},
+		"statefulsets.apps": {
+			wl("api", "orders", nil), // a dynamic secret lease in env, renewed: no reload
+			wl("data", "airflow-scheduler", nil),
+		},
+		"daemonsets.apps": {},
+		"ingresses.networking.k8s.io": {
+			{"metadata": map[string]any{"namespace": "web", "name": "storefront"}, "spec": map[string]any{"tls": []any{map[string]any{"hosts": []any{"shop.acme.dev"}, "secretName": "storefront-tls"}}}},
+		},
+		"events": {
+			ev("billing", "InfisicalStaticSecret", "billing-env", "Warning", "ReconcileError", "failed to fetch secrets: 403 Forbidden: identity infisical-k8s-billing lacks read access to billing/prod", 2*time.Minute, 41),
+			ev("billing", "Certificate", "billing-mtls", "Warning", "Failed", "The certificate request has failed to complete and will be retried: profile tls-server-90d does not allow DNS name billing.billing.svc", 28*24*time.Hour, 12),
+			ev("billing", "Pod", "billing-api-6b8d9c7f5-m4n2b", "Warning", "Failed", `Error: secret "billing-env" not found`, time.Minute, 340),
+			ev("data", "ExternalSecret", "airflow-connections", "Warning", "UpdateFailed", `could not get secret data from provider: SecretStore "infisical-data" is not ready`, 30*time.Minute, 7),
+			ev("api", "ExternalSecret", "gateway-config", "Normal", "Updated", "secret updated", 2*time.Hour, 1),
+			ev("api", "Pod", "worker-5d4c7b9f8-hh2lt", "Warning", "BackOff", "Back-off restarting failed container worker in pod worker-5d4c7b9f8-hh2lt", time.Minute, 88),
+		},
+	}
+}
+
+// NewDemoStaging is a second, smaller demo cluster ("staging-gke"): the api
+// and web namespaces of the demo, only the operator: External Secrets and
+// cert-manager are not installed there.
+func NewDemoStaging(now time.Time) *Fake {
+	f := NewDemo(now)
+	f.Ctx = "staging-gke"
+	keep := map[string]bool{"": true, "infisical-system": true, "api": true, "web": true}
+	for id, items := range f.Lists {
+		var out []map[string]any
+		for _, it := range items {
+			md, _ := it["metadata"].(map[string]any)
+			ns, _ := md["namespace"].(string)
+			if keep[ns] {
+				out = append(out, it)
+			}
+		}
+		f.Lists[id] = out
+	}
+	for _, k := range Kinds {
+		if k.APIGroup() != Group {
+			f.Missing[k.ID()] = true
+		}
+	}
+	f.Objects["events"] = nil
+	f.SecretTimesByNS = nil
+	return f
+}
+
+// DemoCluster returns the demo cluster for a kubeconfig context name
+// (:kctx in --demo).
+func DemoCluster(name string) Lister {
+	if name == "staging-gke" {
+		return NewDemoStaging(time.Now())
+	}
+	return NewDemo(time.Now())
 }

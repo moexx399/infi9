@@ -355,10 +355,19 @@ folder.
 
 infi9 talks to the cluster through `kubectl`, so every kubeconfig auth
 method (EKS, GKE, AKS, OIDC, exec plugins) works. It only ever runs
-`kubectl get` on those custom resources (and, for `:xray`, on the pods of
-one namespace); it never reads Kubernetes Secrets or ConfigMaps. CRDs that
-are not installed are skipped, and the status line says which of the three
-is not installed.
+`kubectl get` on those custom resources, plus, for one namespace in
+`:xray` and describe, its pods, Deployments/StatefulSets/DaemonSets
+(metadata only), Ingresses and events. It never reads Kubernetes Secrets or
+ConfigMaps (see [Secret change times](#secret-change-times) for the one
+opt-in exception, which reads names and times only). CRDs that are not
+installed are skipped, and the status line says which of the three is not
+installed.
+
+Describe (`enter`) also shows the resource's recent **events**: often the
+real error (`403 Forbidden: identity … lacks read access`) is only there.
+Kubernetes keeps events for about an hour.
+
+![Describe with events](docs/k8s-events.png)
 
 ### Templates
 
@@ -405,8 +414,47 @@ a column); the selected box and its edges are highlighted and the view
 scrolls to it, also with the mouse (click a box, wheel to scroll). `enter`
 describes the selected resource, `o` opens its Infisical folder, `m` copies
 the chart as Mermaid source (`flowchart LR`, failing/pending nodes classed)
-for docs or a wiki, and `v` switches to an indented tree view (narrow
+for docs or a wiki, `e` writes it as an SVG file (`infi9-CONTEXT-NAMESPACE.svg`
+in the working directory), and `v` switches to an indented tree view (narrow
 terminals).
+
+#### Problems
+
+Below the chart, `:xray` lists what is wrong in the namespace as a whole,
+worst first; `p` walks them, selecting each box. Boxes with problems show the
+first one in place of their detail line, and describe lists all of them.
+
+- **Missing Secrets** (critical): a pod can't start because a Secret or
+  ConfigMap (or a key in one) is not found. The chart adds the missing Secret
+  as a red box: either the Infisical resource meant to write it is failing,
+  or nothing writes it at all (often a typo in the pod spec).
+- **No reload** (warning): a workload reads a Secret that Infisical keeps
+  refreshing into **environment variables** and nothing restarts it when the
+  Secret changes, so it keeps the old values. infi9 looks for the operator's
+  `secrets.infisical.com/auto-reload: "true"` annotation (Secrets the
+  operator writes) and Stakater Reloader's annotations, and suggests the one
+  that applies. Mounted files are not flagged: the kubelet updates them.
+- **Old values** (warning): with [Secret change
+  times](#secret-change-times) on, pods that started before a Secret they
+  read into env last changed.
+- **Unused** (note): a Secret written by an Infisical resource that no pod,
+  Ingress or ExternalSecret in the namespace reads.
+
+Ingresses using a Secret for TLS (e.g. from cert-manager) appear as
+consumers too.
+
+![Problems under the flowchart](docs/xray-problems.png)
+
+#### Secret change times
+
+Finding pods that run old values needs to know when each Secret changed.
+That's the one thing infi9 can only learn from the Secret objects, so it is
+off unless you set `kubernetes.secretMetadata: true`. infi9 then runs
+`kubectl get secrets -n NS --show-managed-fields -o jsonpath=…`, and the
+template prints only each Secret's name, creation time and managed-field
+times; infi9 never receives the data. kubectl itself does download the
+whole Secret from the API server, and your RBAC role needs `list` on
+Secrets in that namespace.
 
 Workloads come from the namespace's pods (grouped by Deployment,
 StatefulSet, DaemonSet or Job) that use a Secret or ConfigMap in the chart
@@ -415,17 +463,33 @@ references; everything else in the pod spec, including literal env values,
 is discarded. Without permission to list pods the chart stops at the
 Secrets.
 
+### Several clusters
+
+`:kctx` lists your kubeconfig contexts, with the health of the configured
+clusters, and `enter` (or `:kctx NAME`) points `:k8s` and `:xray` at another
+one. Clusters listed under `kubernetes.contexts` are also checked by
+`:pulse` (one line each) and by the `kubernetes` report check, whose item
+names then start with the context (`staging-gke: web/infisical-auth`). A
+cluster that can't be reached is reported as skipped, not as a failure of
+the whole check.
+
+![Clusters](docs/kctx.png)
+
 ```yaml
 kubernetes:
-  enabled: true        # include the cluster in :pulse and in report/status
+  enabled: true        # include the clusters in :pulse and in report/status
   context: prod-eks    # kubeconfig context (default: kubectl's current; also --kube-context)
+  contexts:            # more clusters for :pulse and the report
+    - staging-gke
   namespace: ""        # default: all namespaces
   kubectl: kubectl     # path to kubectl
+  secretMetadata: false  # read Secret names and change times (never data): finds pods running old values
 ```
 
 With `enabled: true`, `infi9 report` and `infi9 status` also run the
 `kubernetes` check (failing resources are critical, pending or stale ones
 warnings); otherwise name it explicitly: `infi9 status kubernetes`.
+`--kube-context` limits the report to that one cluster.
 
 ## Reports and the tmux status bar
 

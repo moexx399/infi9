@@ -76,7 +76,7 @@ func newKubeView(a *App, flt *kubeFilter) *tableView {
 		if !ok {
 			return
 		}
-		kubeDescribe(a, byKey[r.key])
+		kubeDescribe(a, byKey[r.key], nil)
 	}
 	open := func() {
 		r, ok := v.t.selected()
@@ -90,7 +90,7 @@ func newKubeView(a *App, flt *kubeFilter) *tableView {
 		runeAct('d', "Describe", describe),
 		runeAct('o', "Open in Infisical", open),
 		runeAct('A', "Auth/stores/issuers", func() { showAuth = !showAuth; v.reload() }),
-		runeAct('t', "Namespace tree (xray)", func() {
+		runeAct('t', "Namespace flowchart (xray)", func() {
 			r, ok := v.t.selected()
 			if ns := byKey[r.key].Namespace; ok && ns != "" {
 				a.push(newXrayView(a, ns))
@@ -240,8 +240,10 @@ func familyLabel(f string) string {
 
 // kubeDescribe shows one Kubernetes resource with its conditions and
 // templates.
-func kubeDescribe(a *App, x kube.Resource) {
+func kubeDescribe(a *App, x kube.Resource, node *kube.Node) {
 	iv := newInfoView(a, "describe", fmt.Sprintf("%s%s%s(%s)", tag(colTitle), x.Kind.Kind, tag(colTitleScope), tview.Escape(x.Ref())))
+	var ev eventsSection
+	iv.load = func() { ev.load(a, iv, [][2]string{{x.Kind.Kind, x.Name}}, x.Namespace) }
 	iv.render = func() string {
 		f := newFields()
 		f.add("Kind", fmt.Sprintf("%s (%s/%s)", x.Kind.Kind, x.Kind.APIGroup(), pick(x.Kind.Version, "preferred version")))
@@ -386,6 +388,8 @@ func kubeDescribe(a *App, x kube.Resource) {
 				}
 			}
 		}
+		problemLines(f, node)
+		ev.render(f)
 		f.section("Object")
 		if x.Observed > 0 {
 			f.add("Generation", fmt.Sprintf("%d (observed %d)", x.Generation, x.Observed))
@@ -402,7 +406,7 @@ func kubeDescribe(a *App, x kube.Resource) {
 			f.raw(fmt.Sprintf("%s%-5s %s%s %s%s %s", tag(col), c.Status, tag(colInfoLabel), tview.Escape(strings.TrimPrefix(c.Type, kube.Group+"/")),
 				tag(colDim), age(c.LastTransitionTime)+" ago", tag(colInfoValue)+tview.Escape(oneLine(c.Message, 100))))
 		}
-		f.raw("\n" + tag(colDim) + "infi9 only runs `kubectl get` on Infisical operator, External Secrets and cert-manager resources; it never reads Kubernetes Secrets.")
+		f.raw("\n" + tag(colDim) + "infi9 only runs `kubectl get` on these resources and on pods, workloads, Ingresses and events (references and metadata only); it never reads Secret or ConfigMap contents.")
 		return f.String()
 	}
 	a.push(iv)

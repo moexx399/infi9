@@ -169,6 +169,8 @@ func runTUI(args []string) error {
 		CacheTTL:        cfg.Cache.TTL.Duration,
 	}
 	opts.Kube, opts.KubeInPulse = kubeLister(cfg, *kubeCtx), cfg.Kubernetes.Enabled
+	opts.KubeClusters = kubeClusters(cfg, *kubeCtx)
+	opts.KubeFor = func(name string) kube.Lister { return kubeLister(cfg, name) }
 	if cfg.Cache.Enabled && !*noCache {
 		opts.CacheDir = report.DefaultCacheDir()
 	}
@@ -181,6 +183,8 @@ func runTUI(args []string) error {
 		// Demo as a user, so change requests and approvals can be tried.
 		fake.Who = infisical.Identity{Kind: "user", ID: "u-dana", Name: "dana@acme.dev", OrgID: fake.Who.OrgID, OrgName: fake.Who.OrgName, OrgSlug: fake.Who.OrgSlug}
 		opts.Kube, opts.KubeInPulse = kube.NewDemo(time.Now()), true
+		opts.KubeClusters = []kube.Lister{opts.Kube, kube.NewDemoStaging(time.Now())}
+		opts.KubeFor = kube.DemoCluster
 		opts.Contexts = []config.Context{{Name: "demo", Host: fake.Host(), Auth: config.Auth{Method: "demo"}}}
 		opts.Current = "demo"
 		opts.Connect = func(context.Context, config.Context) (infisical.API, error) { return fake, nil }

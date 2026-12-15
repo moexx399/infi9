@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/moexx399/infi9/internal/infisical"
+	"github.com/moexx399/infi9/internal/kube"
 )
 
 func demoRun(t *testing.T, checks ...string) Report {
@@ -205,5 +206,32 @@ func TestCache(t *testing.T) {
 	}
 	if Key("a", Options{}) == Key("b", Options{}) {
 		t.Fatal("key must depend on context")
+	}
+}
+
+func TestKubernetesSeveralClusters(t *testing.T) {
+	d := infisical.NewDemo()
+	staging := kube.NewDemoStaging(time.Now())
+	broken := kube.NewDemo(time.Now())
+	broken.Ctx, broken.Err = "dev-kind", errors.New("connection refused")
+	r, err := Run(context.Background(), d, Options{Checks: []string{CheckKubernetes}, OrgID: d.Who.OrgID, Context: "demo",
+		Kube: []kube.Lister{kube.NewDemo(time.Now()), staging, broken}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it, ok := find(r, CheckKubernetes, "staging-gke: web/infisical-auth"); !ok || it.Severity != Crit {
+		t.Fatalf("staging item = %+v %v", it, ok)
+	}
+	if _, ok := find(r, CheckKubernetes, "prod-eks: billing/billing-env"); !ok {
+		t.Fatal("prod item missing")
+	}
+	skipped := strings.Join(r.Checks[0].Skipped, "; ")
+	if !strings.Contains(skipped, "dev-kind: cluster (connection refused)") {
+		t.Fatalf("skipped = %s", skipped)
+	}
+	// Only one cluster: no prefix.
+	r, _ = Run(context.Background(), d, Options{Checks: []string{CheckKubernetes}, OrgID: d.Who.OrgID, Context: "demo", Kube: []kube.Lister{staging}})
+	if _, ok := find(r, CheckKubernetes, "web/infisical-auth"); !ok {
+		t.Fatal("single-cluster names must not be prefixed")
 	}
 }

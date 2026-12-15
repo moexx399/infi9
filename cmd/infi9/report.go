@@ -96,15 +96,18 @@ func (f *reportFlags) parse(args []string) ([]string, error) {
 
 // kubeFor returns the cluster reader for reports and whether the
 // kubernetes check runs by default.
-func kubeFor(f *reportFlags) (kube.Lister, bool) {
+func kubeFor(f *reportFlags) ([]kube.Lister, bool) {
 	if f.demo {
-		return kube.NewDemo(time.Now()), true
+		return []kube.Lister{kube.NewDemo(time.Now()), kube.NewDemoStaging(time.Now())}, true
 	}
 	cfg, err := config.Load(config.DefaultPath())
 	if err != nil {
 		return nil, false
 	}
-	return kubeLister(cfg, f.kubeCtx), cfg.Kubernetes.Enabled
+	if f.kubeCtx != "" { // an explicit cluster: only that one
+		return []kube.Lister{kubeLister(cfg, f.kubeCtx)}, cfg.Kubernetes.Enabled
+	}
+	return kubeClusters(cfg, ""), cfg.Kubernetes.Enabled
 }
 
 // reportTarget resolves the API, org and context name for headless runs.

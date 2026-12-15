@@ -89,6 +89,13 @@ type KubernetesConfig struct {
 	Kubectl   string `yaml:"kubectl,omitempty"`   // default "kubectl"
 	Context   string `yaml:"context,omitempty"`   // kubeconfig context; default: current
 	Namespace string `yaml:"namespace,omitempty"` // default: all namespaces
+	// Contexts are more clusters (kubeconfig contexts) for :pulse and the
+	// kubernetes report check, besides Context. :kctx switches between any.
+	Contexts []string `yaml:"contexts,omitempty"`
+	// SecretMetadata lets :xray read Secret names and change times (never
+	// data) to find pods still running old values. kubectl receives the
+	// full Secret objects from the API server to do so; infi9 does not.
+	SecretMetadata bool `yaml:"secretMetadata,omitempty"`
 }
 
 // CacheConfig controls the on-disk metadata cache.

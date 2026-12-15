@@ -136,6 +136,9 @@ type Kubectl struct {
 	Path      string // default "kubectl"
 	KubeCtx   string // --context
 	Namespace string // "" = all namespaces
+	// SecretMetadata allows reading Secret names and change times (never
+	// data) to find pods running old values (kubernetes.secretMetadata).
+	SecretMetadata bool
 	// Run executes the command; nil uses os/exec. Tests substitute it.
 	Run func(ctx context.Context, name string, args ...string) ([]byte, []byte, error)
 }

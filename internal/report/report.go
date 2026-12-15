@@ -103,8 +103,9 @@ type Options struct {
 	OrgID    string
 	Context  string
 	Now      func() time.Time
-	// Kube reads the Infisical operator's resources (kubernetes check).
-	Kube kube.Lister
+	// Kube reads the clusters for the kubernetes check (several clusters
+	// prefix item names with the kubeconfig context).
+	Kube []kube.Lister
 	// KubeByDefault includes the kubernetes check when no checks are named.
 	KubeByDefault bool
 }
@@ -137,7 +138,7 @@ func Run(ctx context.Context, api infisical.API, o Options) (Report, error) {
 	checks := o.Checks
 	if len(checks) == 0 {
 		for _, c := range AllChecks {
-			if c != CheckKubernetes || (o.KubeByDefault && o.Kube != nil) {
+			if c != CheckKubernetes || (o.KubeByDefault && len(o.Kube) > 0) {
 				checks = append(checks, c)
 			}
 		}
@@ -660,37 +661,61 @@ func (r *runner) connections(ctx context.Context, add func(Item)) (int, []string
 }
 
 func (r *runner) kubernetes(ctx context.Context, add func(Item)) (int, []string, error) {
-	if r.o.Kube == nil {
+	if len(r.o.Kube) == 0 {
 		return 0, nil, errors.New("kubernetes is not configured")
 	}
-	res, err := kube.Fetch(ctx, r.o.Kube, r.now)
-	if err != nil {
-		return 0, nil, err
-	}
 	var skipped []string
-	for k := range res.Errors {
-		skipped = append(skipped, k)
+	checked, failed := 0, 0
+	var firstErr error
+	for _, l := range r.o.Kube {
+		prefix := ""
+		if len(r.o.Kube) > 1 {
+			prefix = pickStr(l.Context(), "current") + ": "
+		}
+		res, err := kube.Fetch(ctx, l, r.now)
+		if err != nil {
+			failed++
+			if firstErr == nil {
+				firstErr = err
+			}
+			skipped = append(skipped, prefix+"cluster ("+err.Error()+")")
+			continue
+		}
+		for k := range res.Errors {
+			skipped = append(skipped, prefix+k)
+		}
+		for _, x := range res.Resources {
+			sev := OK
+			switch x.Health {
+			case kube.Failing:
+				sev = Crit
+			case kube.Pending:
+				sev = Warn
+			}
+			var src []string
+			for _, s := range x.Sources {
+				src = append(src, s.String())
+			}
+			kind := x.Kind.Kind
+			if x.Kind.Role == "issuer" {
+				kind = x.Kind.Short // "Issuer" exists in two API groups
+			}
+			add(Item{Severity: sev, Kind: kind, Name: prefix + x.Ref(), Where: strings.Join(src, "; "), Detail: x.Status + ": " + x.Message, At: x.LastSync, ID: prefix + x.Key()})
+		}
+		checked += len(res.Resources)
 	}
 	sort.Strings(skipped)
-	for _, x := range res.Resources {
-		sev := OK
-		switch x.Health {
-		case kube.Failing:
-			sev = Crit
-		case kube.Pending:
-			sev = Warn
-		}
-		var src []string
-		for _, s := range x.Sources {
-			src = append(src, s.String())
-		}
-		kind := x.Kind.Kind
-		if x.Kind.Role == "issuer" {
-			kind = x.Kind.Short // "Issuer" exists in two API groups
-		}
-		add(Item{Severity: sev, Kind: kind, Name: x.Ref(), Where: strings.Join(src, "; "), Detail: x.Status + ": " + x.Message, At: x.LastSync, ID: x.Key()})
+	if failed == len(r.o.Kube) {
+		return 0, nil, firstErr
 	}
-	return len(res.Resources), skipped, nil
+	return checked, skipped, nil
+}
+
+func pickStr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }
 
 func contains(list []string, s string) bool {

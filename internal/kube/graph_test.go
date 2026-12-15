@@ -16,7 +16,7 @@ func demoGraph(t *testing.T) (*Graph, Result) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := f.ListPods(context.Background(), "")
+	data, err := f.GetJSON(context.Background(), "pods", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestTemplateVars(t *testing.T) {
 
 func TestPodsKeepOnlyReferences(t *testing.T) {
 	f := NewDemo(time.Now())
-	data, _ := f.ListPods(context.Background(), "api")
+	data, _ := f.GetJSON(context.Background(), "pods", "api", "")
 	pods, err := ParsePods(data)
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +107,7 @@ func TestPodsKeepOnlyReferences(t *testing.T) {
 		t.Fatalf("orders = %+v", pods[3])
 	}
 	kc := &Kubectl{KubeCtx: "prod"}
-	if a := strings.Join(kc.PodArgs("api"), " "); a != "--context prod get pods -o json --request-timeout=20s --namespace api" {
+	if a := strings.Join(kc.GetArgs("pods", "api", ""), " "); a != "--context prod get pods -o json --request-timeout=20s --namespace api" {
 		t.Fatalf("pod args = %s", a)
 	}
 }

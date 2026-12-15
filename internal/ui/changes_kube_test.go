@@ -3,6 +3,8 @@ package ui
 import (
 	"errors"
 	"github.com/moexx399/infi9/internal/clipboard"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -360,7 +362,9 @@ func TestKubernetesTemplatesAndXray(t *testing.T) {
 	h.waitFor("billing/billing-env")
 	h.key(tcell.KeyEnd) // the right-most box; the chart scrolls to it
 	h.waitFor("billing/billing-api")
-	h.waitFor("CreateContainerConfigError")
+	h.waitFor("Problems[3]")
+	h.waitFor("Critical Deployment billing/billing-api: can't start: Secret billing-env not found")
+	h.waitFor("Note     Secret billing/stripe: unused")
 }
 
 func TestXrayWithoutPodAccess(t *testing.T) {
@@ -375,4 +379,70 @@ func TestXrayWithoutPodAccess(t *testing.T) {
 	if strings.Contains(h.text(), "Deployment") {
 		t.Fatal("workloads without pod access")
 	}
+}
+
+func TestXrayProblemsEventsExportAndClusters(t *testing.T) {
+	kf := kube.NewDemo(time.Now())
+	dir := t.TempDir()
+	h := start(t, infisical.NewDemo(), func(o *Options) {
+		o.Kube, o.KubeInPulse, o.ExportDir = kf, true, dir
+		o.KubeClusters = []kube.Lister{kf, kube.NewDemoStaging(time.Now())}
+		o.KubeFor = kube.DemoCluster
+	})
+	cmd(h, "xray api")
+	h.waitFor("Problems[")
+	h.waitFor("Warning  Deployment api/gateway: won't restart when gateway-config, gateway-keys changes")
+	h.waitFor("old values of gateway-config (changed 2h ago)")
+	h.snapshot("xray-problems")
+
+	// p selects the problem's box; enter describes it with its problems,
+	// what it uses (env/mounted) and events.
+	h.typ("p")
+	h.waitFor("1/")
+	h.key(tcell.KeyEnter)
+	h.waitFor("PROBLEMS")
+	h.waitFor("EVENTS")
+	txt := h.text()
+	if !strings.Contains(txt, "never read by infi9") && !strings.Contains(txt, "Reload:") {
+		t.Fatalf("describe:\n%s", txt)
+	}
+	h.key(tcell.KeyEscape)
+
+	// e writes an SVG.
+	h.typ("e")
+	h.waitFor("Wrote ")
+	data, err := os.ReadFile(filepath.Join(dir, "infi9-prod-eks-api.svg"))
+	if err != nil || !strings.HasPrefix(string(data), "<svg ") || !strings.Contains(string(data), "api/gateway-config") {
+		t.Fatalf("svg: %v %.80s", err, data)
+	}
+
+	// Describe of a failing resource shows its events.
+	cmd(h, "xray billing")
+	h.waitFor("Problems[3]")
+	for i := 0; i < 2; i++ {
+		h.key(tcell.KeyRight) // Auth, then the StaticSecret
+	}
+	h.key(tcell.KeyEnter)
+	h.waitFor("InfisicalStaticSecret(billing/billing-env)")
+	h.waitFor("ReconcileError ×41")
+	h.waitFor("lacks read access to billing/prod")
+	h.snapshot("k8s-events")
+	h.key(tcell.KeyEscape)
+
+	// :kctx lists clusters with their health and switches.
+	cmd(h, "kctx")
+	h.waitFor("Clusters(kubeconfig)")
+	h.waitFor("staging-gke")
+	h.snapshot("kctx")
+	h.key(tcell.KeyDown)
+	h.key(tcell.KeyEnter)
+	h.waitFor("External Secrets, cert-manager not installed") // the staging cluster's :k8s
+	if strings.Contains(h.text(), "ExternalSecret") {
+		t.Fatal("staging has no External Secrets")
+	}
+
+	// :pulse checks every configured cluster.
+	cmd(h, "pulse")
+	h.waitFor("K8s prod-eks")
+	h.waitFor("K8s staging-gke")
 }
