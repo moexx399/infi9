@@ -474,6 +474,7 @@ func Build(resources []Resource, in Inputs) *Graph {
 			}
 		}
 	}
+	g.checkResources()
 	g.checkReload(in)
 	g.checkStale(in)
 	g.checkUnused(in)
@@ -488,6 +489,30 @@ func Build(resources []Resource, in Inputs) *Graph {
 		}
 	}
 	return g
+}
+
+// checkResources turns resources that report a failure (or are pending or
+// stale) into problems, so they are listed and counted with the rest.
+func (g *Graph) checkResources() {
+	for _, n := range g.Nodes {
+		if n.Class != ClassResource || n.Res == nil {
+			continue
+		}
+		var sev int
+		switch n.Res.Health {
+		case Failing:
+			sev = SevCrit
+		case Pending:
+			sev = SevWarn
+		default:
+			continue
+		}
+		text := n.Res.Status
+		if msg := strings.TrimSpace(n.Res.Message); msg != "" {
+			text += ": " + firstLine(msg)
+		}
+		n.addProblem(sev, text)
+	}
 }
 
 // writers returns the Infisical resources writing a data node.

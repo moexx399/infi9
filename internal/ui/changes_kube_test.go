@@ -362,7 +362,7 @@ func TestKubernetesTemplatesAndXray(t *testing.T) {
 	h.waitFor("billing/billing-env")
 	h.key(tcell.KeyEnd) // the right-most box; the chart scrolls to it
 	h.waitFor("billing/billing-api")
-	h.waitFor("Problems[3]")
+	h.waitFor("Problems[5]")
 	h.waitFor("Critical Deployment billing/billing-api: can't start: Secret billing-env not found")
 	h.waitFor("Note     Secret billing/stripe: unused")
 }
@@ -418,7 +418,7 @@ func TestXrayProblemsEventsExportAndClusters(t *testing.T) {
 
 	// Describe of a failing resource shows its events.
 	cmd(h, "xray billing")
-	h.waitFor("Problems[3]")
+	h.waitFor("Problems[5]")
 	for i := 0; i < 2; i++ {
 		h.key(tcell.KeyRight) // Auth, then the StaticSecret
 	}

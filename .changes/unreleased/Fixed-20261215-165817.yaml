@@ -1,0 +1,3 @@
+kind: Fixed
+body: infi9 xray and the :xray Problems panel now list failing resources (e.g. a StaticSecret or ExternalSecret reporting an error) as critical problems, and pending or stale ones as warnings, so the CLI no longer says "No problems found" and exits 0 when boxes are red.
+time: 2026-12-15T16:58:17.156530109-06:00

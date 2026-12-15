@@ -442,6 +442,9 @@ Below the chart, `:xray` lists what is wrong in the namespace as a whole,
 worst first; `p` walks them, selecting each box. Boxes with problems show the
 first one in place of their detail line, and describe lists all of them.
 
+- **Failing resources** (critical) and pending or stale ones (warning): any
+  Infisical, External Secrets or cert-manager resource in the chart that
+  reports an error, with its message.
 - **Missing Secrets** (critical): a pod can't start because a Secret or
   ConfigMap (or a key in one) is not found. The chart adds the missing Secret
   as a red box: either the Infisical resource meant to write it is failing,

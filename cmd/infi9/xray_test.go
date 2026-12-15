@@ -15,7 +15,7 @@ func TestXrayCommand(t *testing.T) {
 		t.Fatalf("code=%d err=%v\n%s", code, err, out.String())
 	}
 	txt := out.String()
-	for _, want := range []string{"xray prod-eks / billing", "│ StaticSecret", "──▶", "billing/billing-env", "Problems (3)",
+	for _, want := range []string{"xray prod-eks / billing", "│ StaticSecret", "──▶", "billing/billing-env", "Problems (5)",
 		"critical Deployment billing/billing-api: can't start: Secret billing-env not found"} {
 		if !strings.Contains(txt, want) {
 			t.Errorf("output lacks %q", want)
@@ -47,7 +47,7 @@ func TestXrayCommand(t *testing.T) {
 		Edges    []struct{ From, To string }
 		Problems []struct{ Severity, Node, Text string }
 	}
-	if err := json.Unmarshal(out.Bytes(), &j); err != nil || j.Context != "prod-eks" || len(j.Nodes) == 0 || len(j.Edges) == 0 || len(j.Problems) != 3 || j.Problems[0].Severity != "critical" {
+	if err := json.Unmarshal(out.Bytes(), &j); err != nil || j.Context != "prod-eks" || len(j.Nodes) == 0 || len(j.Edges) == 0 || len(j.Problems) != 5 || j.Problems[0].Severity != "critical" {
 		t.Fatalf("json: %v %+v", err, j)
 	}
 	// Mermaid, SVG.

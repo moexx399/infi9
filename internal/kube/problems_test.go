@@ -136,3 +136,38 @@ func TestParseMissingAndEvents(t *testing.T) {
 		t.Fatalf("times = %v", times)
 	}
 }
+
+// Resources that report their own failure are problems too (they used to
+// be only colored red, so the CLI said "no problems" and exited 0).
+func TestProblemsIncludeFailingResources(t *testing.T) {
+	for _, ns := range []string{"billing", "data"} {
+		g, _ := inspect(t, NewDemo(time.Now()), ns)
+		in, _ := g.scope(ns)
+		listed := map[string]bool{}
+		for _, p := range g.Problems(ns) {
+			listed[p.Node.Key] = true
+		}
+		for k := range in {
+			n := g.Nodes[k]
+			if n.Class == ClassResource && n.Res.Health != Healthy && !listed[k] {
+				t.Errorf("%s: %s is %s but not listed as a problem", ns, k, n.Res.Status)
+			}
+		}
+	}
+	g, _ := inspect(t, NewDemo(time.Now()), "billing")
+	n := g.Nodes[findKey(t, g, "InfisicalStaticSecret", "billing", "billing-env")]
+	if len(n.Problems) == 0 || n.Problems[0].Sev != SevCrit || !strings.Contains(n.Problems[0].Text, "403") {
+		t.Fatalf("problems = %+v", n.Problems)
+	}
+}
+
+func findKey(t *testing.T, g *Graph, kind, ns, name string) string {
+	t.Helper()
+	for k, n := range g.Nodes {
+		if n.Res != nil && n.Res.Kind.Kind == kind && n.Namespace == ns && n.Name == name {
+			return k
+		}
+	}
+	t.Fatalf("no %s %s/%s", kind, ns, name)
+	return ""
+}
