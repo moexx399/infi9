@@ -1,3 +1,0 @@
-kind: Added
-body: 'Templates in the Kubernetes view: ESO target.template (ExternalSecret, ClusterExternalSecret) and the operator''s targets[].template are marked → template, and describe shows a TEMPLATE section with the rendered Secret, engine/type/merge policy, the variables used, templateFrom sources and each key''s template. ExternalSecrets that template a Secret written by an Infisical resource (through a kubernetes-provider store or templateFrom) are listed with that Secret''s Infisical folder.'
-time: 2026-12-15T09:56:36.527799679-06:00
