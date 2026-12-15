@@ -1,3 +1,0 @@
-kind: Added
-body: Kubernetes view (:k8s) also lists External Secrets Operator resources backed by Infisical (SecretStore/ClusterSecretStore with provider.infisical, and the ExternalSecrets, ClusterExternalSecrets and PushSecrets using them) and cert-manager resources backed by Infisical PKI (infisical-issuer Issuers/ClusterIssuers, ACME issuers pointing at Infisical, and their Certificates with expiry and renewal status). f filters by operator / External Secrets / cert-manager; ExternalSecrets inherit their store's folder, so o and K work for them. Also in :pulse and the kubernetes report check.
-time: 2026-12-15T09:09:17.570333425-06:00
