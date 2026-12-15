@@ -37,6 +37,7 @@ Usage:
   infi9 logout [NAME]           remove it from the keyring
   infi9 report [CHECK...]       health report for cron/CI (exit 0 ok, 1 warn, 2 crit, 3 unknown)
   infi9 status [CHECK...]       one-line status for tmux (see infi9 report --help)
+  infi9 xray -n NAMESPACE       print a namespace's Infisical flows and problems (see infi9 xray --help)
   infi9 version
 
 TUI flags:
@@ -85,6 +86,12 @@ func run(args []string) error {
 			os.Exit(code)
 		case "status":
 			os.Exit(runStatus(args[1:], os.Stdout, os.Stderr))
+		case "xray":
+			code, err := runXray(args[1:], os.Stdout)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "infi9:", err)
+			}
+			os.Exit(code)
 		case "logout":
 			return runLogout(args[1:])
 		case "version", "--version", "-v":

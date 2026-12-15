@@ -418,6 +418,24 @@ for docs or a wiki, `e` writes it as an SVG file (`infi9-CONTEXT-NAMESPACE.svg`
 in the working directory), and `v` switches to an indented tree view (narrow
 terminals).
 
+#### From the command line
+
+`infi9 xray` prints the same chart and problem list to the terminal, without
+the TUI and without Infisical credentials (it only needs kubectl access):
+
+```sh
+infi9 xray --namespace api            # or -n api, -namespace=api, or just: infi9 xray api
+infi9 xray -n api --format tree       # indented tree, for narrow terminals
+infi9 xray -n api | less -SR          # the flowchart is often wider than the terminal
+infi9 xray -n api --format mermaid    # also: svg, json
+infi9 xray                            # list the namespaces that use Infisical
+```
+
+`--kube-context` picks the cluster and `--color auto|always|never` controls
+colors (off when piped, or with `NO_COLOR`). The exit code follows the
+problems: 0 none (or notes only), 1 warnings, 2 critical, 3 error
+(`--exit-zero` always exits 0), so it also works as a CI or pre-deploy check.
+
 #### Problems
 
 Below the chart, `:xray` lists what is wrong in the namespace as a whole,
