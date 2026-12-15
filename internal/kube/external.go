@@ -84,6 +84,11 @@ func parseExternal(k Kind, it obj, r *Resource, spec, status obj, refreshOf func
 		inf := m(spec, "provider", "infisical")
 		if len(inf) == 0 {
 			r.Foreign = true
+			// A kubernetes-provider store can read Secrets that Infisical
+			// resources wrote (e.g. to template them); see link.
+			if k8s := m(spec, "provider", "kubernetes"); len(k8s) > 0 {
+				r.kubeRemoteNS = or(s(k8s, "remoteNamespace"), "default")
+			}
 			return
 		}
 		sc := m(inf, "secretsScope")
@@ -101,14 +106,22 @@ func parseExternal(k Kind, it obj, r *Resource, spec, status obj, refreshOf func
 		}
 	case "ExternalSecret." + GroupESO:
 		esSpec(spec, r.Namespace, r)
-		target := or(s(m(spec, "target"), "name"), r.Name)
-		r.Targets = []string{"Secret " + r.Namespace + "/" + target}
+		target := "Secret " + r.Namespace + "/" + or(s(m(spec, "target"), "name"), r.Name)
+		r.Targets = []string{target}
+		if t, ok := esoTemplate(m(spec, "target", "template"), r.Namespace, r); ok {
+			t.Target = target
+			r.Templates = []Template{t}
+		}
 		r.Refresh = esoRefresh(spec, refreshOf)
 		r.LastSync = ts(s(status, "refreshTime"))
 	case "ClusterExternalSecret." + GroupESO:
 		es := m(spec, "externalSecretSpec")
 		esSpec(es, "", r)
 		name := or(s(spec, "externalSecretName"), r.Name)
+		if t, ok := esoTemplate(m(es, "target", "template"), "", r); ok {
+			t.Target = "Secret " + or(s(m(es, "target"), "name"), name) + " in each namespace"
+			r.Templates = []Template{t}
+		}
 		var nss []string
 		for _, n := range arrAny(status, "provisionedNamespaces") {
 			nss = append(nss, n)
@@ -182,6 +195,7 @@ func parseExternal(k Kind, it obj, r *Resource, spec, status obj, refreshOf func
 			r.Auth = "ACME EAB " + s(m(spec, "acme", "externalAccountBinding"), "keyID")
 		}
 	case "Certificate." + GroupCertManager:
+		r.Owners = nil // CertificateRequests, not parents
 		ref := m(spec, "issuerRef")
 		group := or(s(ref, "group"), GroupCertManager)
 		kind := or(s(ref, "kind"), "Issuer")
@@ -203,25 +217,42 @@ func parseExternal(k Kind, it obj, r *Resource, spec, status obj, refreshOf func
 }
 
 // esSpec reads an ExternalSecret spec's store references and remote keys.
+// Keys are shown as "secretKey ← remote key": the names a template uses.
 func esSpec(spec obj, ns string, r *Resource) {
-	if rf, ok := storeRef(m(spec, "secretStoreRef"), ns); ok {
-		r.Uses = append(r.Uses, rf)
+	main, hasMain := storeRef(m(spec, "secretStoreRef"), ns)
+	if hasMain {
+		r.Uses = append(r.Uses, main)
+	}
+	storeOf := func(d obj) (Ref, bool) {
+		if rf, ok := storeRef(m(d, "sourceRef", "storeRef"), ns); ok {
+			return rf, true
+		}
+		return main, hasMain
 	}
 	for _, d := range arr(spec, "data") {
-		if rf, ok := storeRef(m(d, "sourceRef", "storeRef"), ns); ok {
-			r.Uses = append(r.Uses, rf)
+		st, ok := storeOf(d)
+		if ok {
+			r.Uses = append(r.Uses, st)
 		}
 		if k := s(m(d, "remoteRef"), "key"); k != "" {
-			r.Keys = append(r.Keys, k)
+			r.Keys = append(r.Keys, or(s(d, "secretKey"), "?")+" ← "+k)
+			if ok {
+				r.reads = append(r.reads, read{st, k})
+			}
 		}
 	}
 	for _, d := range arr(spec, "dataFrom") {
-		if rf, ok := storeRef(m(d, "sourceRef", "storeRef"), ns); ok {
-			r.Uses = append(r.Uses, rf)
+		st, ok := storeOf(d)
+		if ok {
+			r.Uses = append(r.Uses, st)
 		}
 		switch {
 		case s(m(d, "extract"), "key") != "":
-			r.Keys = append(r.Keys, "extract "+s(m(d, "extract"), "key"))
+			k := s(m(d, "extract"), "key")
+			r.Keys = append(r.Keys, "all keys of "+k)
+			if ok {
+				r.reads = append(r.reads, read{st, k})
+			}
 		case len(m(d, "find")) > 0:
 			f := m(d, "find")
 			r.Keys = append(r.Keys, "find "+strings.TrimSpace(s(f, "path")+" "+s(m(f, "name"), "regexp")))
@@ -298,27 +329,148 @@ func (r Resource) condMessage(any bool) string {
 	return ""
 }
 
-// link keeps the stores and issuers that point at Infisical, and the
-// External Secrets / cert-manager resources that use them, copying the
-// Infisical side (project scope, host, issuer details) onto the users.
-// Operator resources pass through unchanged.
-func link(all []Resource) []Resource {
-	roots := map[string][]*Resource{} // Kind ID -> Infisical stores/issuers
-	for i := range all {
-		r := &all[i]
-		if r.Kind.APIGroup() != Group && r.Kind.Infra() && !r.Foreign {
-			roots[r.Kind.ID()] = append(roots[r.Kind.ID()], r)
+// tplVar finds the variables a Go template reads: {{ .password }},
+// {{ .DB_URL.Value }}, {{ .tls_crt | b64dec }}.
+var tplVar = regexp.MustCompile(`(?:^|[\s(|{])\.([A-Za-z_][A-Za-z0-9_]*)`)
+
+func templateVars(bodies ...string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, body := range bodies {
+		for _, blk := range regexp.MustCompile(`\{\{-?(.*?)-?\}\}`).FindAllStringSubmatch(body, -1) {
+			for _, mt := range tplVar.FindAllStringSubmatch(blk[1], -1) {
+				if v := mt[1]; !seen[v] {
+					seen[v] = true
+					out = append(out, v)
+				}
+			}
 		}
 	}
-	match := func(ref Ref) []*Resource {
-		var out []*Resource
-		for _, root := range roots[ref.Kind] {
+	sort.Strings(out)
+	return out
+}
+
+func templateBodies(t Template) []string {
+	out := []string{t.Raw}
+	for _, v := range t.Data {
+		out = append(out, v)
+	}
+	return out
+}
+
+// operatorTemplate reads an Infisical operator target template. data is a
+// map of per-key templates or a single string rendered as YAML.
+func operatorTemplate(target string, tp obj, secretType string) Template {
+	t := Template{Target: target, Engine: or(s(tp, "engineVersion"), "v1"), Type: secretType}
+	switch d := tp["data"].(type) {
+	case string:
+		t.Raw = d
+	case map[string]any:
+		t.Data = map[string]string{}
+		for k, v := range d {
+			t.Data[k], _ = v.(string)
+		}
+	}
+	t.Vars = templateVars(templateBodies(t)...)
+	return t
+}
+
+// esoTemplate reads an ExternalSecret target.template.
+func esoTemplate(tp obj, ns string, r *Resource) (Template, bool) {
+	if len(tp) == 0 {
+		return Template{}, false
+	}
+	t := Template{Engine: or(s(tp, "engineVersion"), "v2"), Type: s(tp, "type"), MergePolicy: or(s(tp, "mergePolicy"), "Replace")}
+	if d := m(tp, "data"); len(d) > 0 {
+		t.Data = map[string]string{}
+		for k, v := range d {
+			t.Data[k], _ = v.(string)
+		}
+	}
+	for _, f := range arr(tp, "templateFrom") {
+		var items []string
+		describe := func(kind string, ref obj) {
+			for _, it := range arr(ref, "items") {
+				items = append(items, s(it, "key"))
+			}
+			where := s(ref, "name")
+			if ns != "" {
+				where = ns + "/" + where
+			}
+			src := kind + " " + where
+			if len(items) > 0 {
+				src += " (" + strings.Join(items, ", ") + ")"
+			}
+			if tgt := s(f, "target"); tgt != "" && tgt != "Data" {
+				src += " → " + tgt
+			}
+			t.From = append(t.From, src)
+		}
+		switch {
+		case len(m(f, "configMap")) > 0:
+			describe("ConfigMap", m(f, "configMap"))
+		case len(m(f, "secret")) > 0:
+			describe("Secret", m(f, "secret"))
+			if ns != "" {
+				r.tplSecrets = append(r.tplSecrets, ns+"/"+s(m(f, "secret"), "name"))
+			}
+		case s(f, "literal") != "":
+			t.From = append(t.From, "literal → "+or(s(f, "target"), "Data"))
+			t.Raw = strings.TrimSpace(t.Raw + "\n" + s(f, "literal"))
+		}
+	}
+	t.Vars = templateVars(templateBodies(t)...)
+	return t, true
+}
+
+// setOperatorParents links operator resources to their InfisicalAuth (and
+// auths to their connection), and pushes to the Secret they read.
+func setOperatorParents(r *Resource) {
+	if r.Kind.APIGroup() != Group {
+		return
+	}
+	if r.AuthRef != "" {
+		parent := "InfisicalAuth/" + r.AuthRef
+		if r.Kind.Role == "auth" {
+			parent = "InfisicalConnection/" + r.AuthRef
+		}
+		r.Parents = append(r.Parents, parent)
+	}
+	for _, t := range r.Targets {
+		if from, ok := strings.CutPrefix(t, "from Secret "); ok {
+			r.Parents = append(r.Parents, "Secret/"+from)
+		}
+	}
+}
+
+// link keeps the stores and issuers that point at Infisical, and the
+// External Secrets / cert-manager resources that use them, copying the
+// Infisical side (project scope, host, issuer details) onto the users and
+// recording graph parents. A second pass keeps ExternalSecrets that read a
+// Secret some kept resource writes, through a kubernetes-provider store or
+// templateFrom (e.g. an InfisicalStaticSecret's Secret templated by ESO).
+// Operator resources pass through unchanged.
+func link(all []Resource) []Resource {
+	roots := map[string][]int{}      // Kind ID -> Infisical stores/issuers
+	kubeStores := map[string][]int{} // Kind ID -> kubernetes-provider stores
+	for i, r := range all {
+		switch {
+		case r.Kind.APIGroup() != Group && r.Kind.Infra() && !r.Foreign:
+			roots[r.Kind.ID()] = append(roots[r.Kind.ID()], i)
+		case r.kubeRemoteNS != "":
+			kubeStores[r.Kind.ID()] = append(kubeStores[r.Kind.ID()], i)
+		}
+	}
+	match := func(index map[string][]int, ref Ref) []int {
+		var out []int
+		for _, i := range index[ref.Kind] {
+			root := all[i]
 			if ref.Namespace != "" && root.Namespace != ref.Namespace {
 				continue
 			}
 			if ref.Name != "" {
 				if root.Name == ref.Name {
-					out = append(out, root)
+					out = append(out, i)
 				}
 				continue
 			}
@@ -327,57 +479,153 @@ func link(all []Resource) []Resource {
 				ok = ok && root.Labels[k] == v
 			}
 			if ok {
-				out = append(out, root)
+				out = append(out, i)
 			}
 		}
 		return out
 	}
-	out := make([]Resource, 0, len(all))
-	for _, r := range all {
+	keep := make([]bool, len(all))
+	addSources := func(r *Resource, from Resource) {
+		for _, src := range from.Sources {
+			dup := false
+			for _, have := range r.Sources {
+				dup = dup || have == src
+			}
+			if !dup {
+				r.Sources = append(r.Sources, src)
+			}
+		}
+		if r.Address == "" {
+			r.Address = from.Address
+		}
+		if r.Detail == "" {
+			r.Detail = from.Detail
+		}
+	}
+	for i := range all {
+		r := &all[i]
 		switch {
 		case r.Kind.APIGroup() == Group:
-			out = append(out, r)
+			keep[i] = true
 			continue
 		case r.Foreign:
 			continue
 		case r.Kind.Infra():
-			out = append(out, r)
+			keep[i] = true
 			continue
 		}
-		var used []*Resource
-		seen := map[*Resource]bool{}
+		var used []int
+		seen := map[int]bool{}
 		for _, ref := range r.Uses {
-			for _, root := range match(ref) {
-				if !seen[root] {
-					seen[root] = true
-					used = append(used, root)
+			for _, j := range match(roots, ref) {
+				if !seen[j] {
+					seen[j] = true
+					used = append(used, j)
 				}
 			}
 		}
 		if len(used) == 0 {
-			continue // reads from another provider or issuer
+			continue // reads from another provider or issuer (maybe pass 2)
 		}
-		srcSeen := map[string]bool{}
-		for _, root := range used {
+		keep[i] = true
+		for _, j := range used {
+			root := all[j]
 			r.Via = append(r.Via, root.Kind.Short+" "+root.Ref())
-			for _, src := range root.Sources {
-				if k := src.String(); !srcSeen[k] {
-					srcSeen[k] = true
-					r.Sources = append(r.Sources, src)
-				}
-			}
-			if r.Address == "" {
-				r.Address = root.Address
-			}
-			if r.Detail == "" {
-				r.Detail = root.Detail
-			}
+			r.Parents = append(r.Parents, root.Key())
+			addSources(r, root)
 			if r.Auth == "" {
 				r.Auth = root.Auth
 			}
 		}
 		sort.Strings(r.Via)
+	}
+
+	// Pass 2: ExternalSecrets reading Secrets written by kept resources.
+	produced := map[string][]int{} // ns/name -> writers
+	addProduced := func(i int) {
+		for _, t := range all[i].Targets {
+			if name, ok := strings.CutPrefix(t, "Secret "); ok && !strings.Contains(name, " ") {
+				produced[name] = append(produced[name], i)
+			}
+		}
+	}
+	for i := range all {
+		if keep[i] {
+			addProduced(i)
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for i := range all {
+			r := &all[i]
+			if keep[i] || r.Kind.ID() != "ExternalSecret."+GroupESO {
+				continue
+			}
+			var secrets []string
+			for _, rd := range r.reads {
+				for _, j := range match(kubeStores, rd.store) {
+					name := all[j].kubeRemoteNS + "/" + rd.key
+					if len(produced[name]) > 0 {
+						secrets = append(secrets, name)
+					}
+				}
+			}
+			for _, name := range r.tplSecrets {
+				if len(produced[name]) > 0 {
+					secrets = append(secrets, name)
+				}
+			}
+			if len(secrets) == 0 {
+				continue
+			}
+			keep[i], changed = true, true
+			sort.Strings(secrets)
+			for _, name := range secrets {
+				if contains(r.Parents, "Secret/"+name) {
+					continue
+				}
+				r.Via = append(r.Via, "Secret "+name)
+				r.Parents = append(r.Parents, "Secret/"+name)
+				for _, w := range produced[name] {
+					addSources(r, all[w])
+				}
+			}
+			for _, ref := range r.Uses {
+				for _, j := range match(kubeStores, ref) {
+					r.Auth = or(r.Auth, "via "+all[j].Kind.Short+" "+all[j].Ref()+" (kubernetes provider)")
+				}
+			}
+			addProduced(i)
+		}
+	}
+
+	// ExternalSecrets created by a kept ClusterExternalSecret hang off it.
+	ces := map[string]bool{}
+	for i, r := range all {
+		if keep[i] && r.Kind.ID() == "ClusterExternalSecret."+GroupESO {
+			ces[r.Name] = true
+		}
+	}
+	out := make([]Resource, 0, len(all))
+	for i, r := range all {
+		if !keep[i] {
+			continue
+		}
+		for _, o := range r.Owners {
+			if name, ok := strings.CutPrefix(o, "ClusterExternalSecret/"); ok && ces[name] {
+				r.Parents = []string{"ClusterExternalSecret." + GroupESO + "//" + name}
+			}
+		}
 		out = append(out, r)
 	}
 	return out
+}
+
+func contains(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }

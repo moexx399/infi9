@@ -355,9 +355,60 @@ folder.
 
 infi9 talks to the cluster through `kubectl`, so every kubeconfig auth
 method (EKS, GKE, AKS, OIDC, exec plugins) works. It only ever runs
-`kubectl get` on those custom resources; it never reads Kubernetes Secrets
-or ConfigMaps. CRDs that are not installed are skipped, and the status line
-says which of the three is not installed.
+`kubectl get` on those custom resources (and, for `:xray`, on the pods of
+one namespace); it never reads Kubernetes Secrets or ConfigMaps. CRDs that
+are not installed are skipped, and the status line says which of the three
+is not installed.
+
+### Templates
+
+Resources that render their target from a template are marked `→ template`
+in the `INFISICAL` column. Describe (`enter`) shows a `TEMPLATE` section: the
+Secret it renders, engine, type and merge policy, the variables it uses, its
+`templateFrom` sources and each key's template. This covers ESO
+`target.template` (on `ExternalSecret` and `ClusterExternalSecret`) and the
+operator's `targets[].template` (and v1alpha1 `managedKubeSecretReferences`).
+
+ESO does not have to read Infisical directly to count. An `ExternalSecret`
+that reads a Secret written by an Infisical resource, through a
+`kubernetes`-provider store or `templateFrom`, is listed too, with the
+Infisical folder of that Secret (so `o` and `K` work). That covers the common
+setup where the operator syncs a folder and ESO templates it into an app's
+config.
+
+### Namespace tree (`:xray`)
+
+`:xray NAMESPACE` (or `t` on a resource in `:k8s`; `:xray` alone lists the
+namespaces) draws everything Infisical-related in a namespace as a tree, from
+where it comes from to the pods that use it:
+
+```
+Namespace api
+├──Connection infisical-system/infisical  ready  https://app.infisical.com
+│  └──Auth api/infisical-auth  ready  universal
+│     └──StaticSecret api/api-gateway-env  synced  ← api-gateway prod:/
+│        └──Secret api/api-gateway-env
+│           ├──ExternalSecret api/gateway-config  synced  template 2 key(s) from DATABASE_URL, REDIS_URL
+│           │  └──Secret api/gateway-config
+│           │     └──Deployment api/gateway  2/2 ready
+│           └──Deployment api/worker  0/1 ready  CrashLoopBackOff
+├──ClusterSecretStore infisical  ready  ← api-gateway prod:/**
+│  └──ExternalSecret api/gateway-tls-keys …
+└──PKI ClusterIssuer infisical-pki  ready
+   └──Certificate api/gateway-internal-tls  valid
+      └──Secret api/gateway-internal-tls
+         └──Deployment api/gateway  ↑ shown above
+```
+
+Upstream resources in other namespaces (the connection, cluster stores and
+issuers) are included. Workloads come from the namespace's pods (grouped by
+Deployment, StatefulSet, DaemonSet or Job) that use a Secret or ConfigMap in
+the tree through env, envFrom, volumes or imagePullSecrets. infi9 decodes
+only those references; everything else in the pod spec, including literal
+env values, is discarded. Without permission to list pods the tree still
+shows everything down to the Secrets. A Secret written by a failing resource
+is marked as such. `enter` describes a resource, `o` opens its Infisical
+folder, `space` folds a branch.
 
 ```yaml
 kubernetes:
@@ -516,6 +567,7 @@ and paths; never values). Delete the directory at any time.
 | ![Change requests](docs/changes.png) | ![Change diff](docs/change-diff.png) |
 | ![Kubernetes](docs/k8s.png) | ![InfisicalStaticSecret](docs/k8s-describe.png) |
 | ![cert-manager](docs/k8s-certmanager.png) | ![ExternalSecret](docs/k8s-eso-describe.png) |
+| ![Namespace tree](docs/xray.png) | ![Template](docs/k8s-template.png) |
 
 ## License
 

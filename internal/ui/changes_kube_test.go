@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -244,7 +245,84 @@ func TestKubernetesNotInstalledAndPulse(t *testing.T) {
 	h.waitFor("api-gateway")
 	cmd(h, "pulse")
 	h.waitFor("Kubernetes")
-	h.waitFor("5 failing, 1 pending/stale of 24")
+	h.waitFor("5 failing, 1 pending/stale of 26")
 	h.waitFor("3 open, 1 waiting for your review")
 	h.snapshot("pulse")
+}
+
+func TestKubernetesTemplatesAndXray(t *testing.T) {
+	kf := kube.NewDemo(time.Now())
+	h := start(t, infisical.NewDemo(), func(o *Options) { o.Kube = kf })
+	h.waitFor("api-gateway")
+	cmd(h, "k8s")
+	h.waitFor("Kubernetes(prod-eks)")
+	h.waitFor("→ template")
+
+	// The ExternalSecret that templates the operator's Secret.
+	h.typ("/")
+	h.typ("gateway-config")
+	h.key(tcell.KeyEnter)
+	h.waitFor("api-gateway prod:/ → template") // the folder, through the operator's Secret
+	h.key(tcell.KeyEnter)
+	h.waitFor("ExternalSecret(api/gateway-config)")
+	h.waitFor("Reads:")
+	h.waitFor("Secret api/api-gateway-env")
+	h.waitFor("TEMPLATE")
+	h.waitFor("Renders:")
+	h.waitFor("DATABASE_URL, REDIS_URL")
+	h.waitFor("ConfigMap api/gateway-config-tpl (nginx.conf)")
+	h.waitFor("url: {{ .DATABASE_URL }}")
+	h.snapshot("k8s-template")
+	h.key(tcell.KeyEscape)
+
+	// t opens the namespace tree of the selected resource.
+	h.typ("t")
+	h.waitFor("Xray(prod-eks · api)")
+	h.waitFor("Namespace api")
+	for _, want := range []string{"Connection infisical-system/infisical", "Auth api/infisical-auth", "StaticSecret api/api-gateway-env",
+		"Secret api/api-gateway-env", "ExternalSecret api/gateway-config", "Secret api/gateway-config", "Deployment api/gateway",
+		"2/2 ready", "Deployment api/worker", "CrashLoopBackOff", "ClusterExternalSecret registry-pull-secret", "↑ shown above",
+		"template 2 key(s) from DATABASE_URL, REDIS_URL", "PKI ClusterIssuer infisical-pki"} {
+		h.waitFor(want)
+	}
+	h.snapshot("xray")
+	if strings.Contains(h.text(), "hunter2") || strings.Contains(h.text(), "some-other-secret") {
+		t.Fatal("tree shows a literal env value or an unrelated Secret")
+	}
+	// Navigate to the ExternalSecret and describe it.
+	for i := 0; i < 40 && !strings.Contains(h.selectedLine(), "ExternalSecret api/gateway-config"); i++ {
+		h.key(tcell.KeyDown)
+	}
+	h.key(tcell.KeyEnter)
+	h.waitFor("ExternalSecret(api/gateway-config)")
+	h.key(tcell.KeyEscape)
+	h.waitFor("Xray(prod-eks · api)")
+
+	// :xray without a namespace lists them.
+	cmd(h, "xray")
+	h.waitFor("Namespaces(prod-eks)")
+	h.waitFor("infisical-system")
+	h.waitFor("operator, ESO, cert-manager")
+	h.typ("/")
+	h.typ("billing")
+	h.key(tcell.KeyEnter)
+	h.key(tcell.KeyEnter)
+	h.waitFor("Xray(prod-eks · billing)")
+	h.waitFor("Deployment billing/billing-api")
+	h.waitFor("CreateContainerConfigError")
+	h.waitFor("Secret billing/billing-env")
+	h.waitFor("from a failing resource")
+}
+
+func TestXrayWithoutPodAccess(t *testing.T) {
+	kf := kube.NewDemo(time.Now())
+	kf.PodsErr = errors.New(`kubectl: Error from server (Forbidden): pods is forbidden: User "x" cannot list resource "pods"`)
+	h := start(t, infisical.NewDemo(), func(o *Options) { o.Kube = kf })
+	h.waitFor("api-gateway")
+	cmd(h, "xray api")
+	h.waitFor("pods not readable, workloads not shown")
+	h.waitFor("Secret api/gateway-config")
+	if strings.Contains(h.text(), "Deployment api/gateway") {
+		t.Fatal("workloads without pod access")
+	}
 }

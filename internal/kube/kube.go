@@ -3,8 +3,10 @@
 // works without extra code: the Infisical operator's CRDs, External Secrets
 // Operator stores and secrets backed by its Infisical provider, and
 // cert-manager issuers and certificates backed by Infisical PKI. It only ever
-// runs `kubectl get` on those custom resources: it never reads Kubernetes
-// Secrets or ConfigMaps, so no secret value passes through infi9.
+// runs `kubectl get` on those custom resources, and on pods for the
+// namespace graph (keeping only their Secret/ConfigMap references): it never
+// reads Kubernetes Secrets or ConfigMaps, so no secret value passes through
+// infi9.
 package kube
 
 import (
@@ -163,6 +165,11 @@ func (k *Kubectl) Args(kind Kind) []string {
 
 // List implements Lister.
 func (k *Kubectl) List(ctx context.Context, kind Kind) ([]byte, error) {
+	return k.run(ctx, k.Args(kind))
+}
+
+// run executes a read-only kubectl command and maps its errors.
+func (k *Kubectl) run(ctx context.Context, args []string) ([]byte, error) {
 	path := k.Path
 	if path == "" {
 		path = "kubectl"
@@ -177,7 +184,7 @@ func (k *Kubectl) List(ctx context.Context, kind Kind) ([]byte, error) {
 			return out.Bytes(), errb.Bytes(), err
 		}
 	}
-	out, stderr, err := run(ctx, path, k.Args(kind)...)
+	out, stderr, err := run(ctx, path, args...)
 	if err != nil {
 		msg := strings.TrimSpace(string(stderr))
 		if strings.Contains(msg, "doesn't have a resource type") || strings.Contains(msg, "the server could not find the requested resource") || strings.Contains(msg, "no matches for kind") {
@@ -294,6 +301,39 @@ type Resource struct {
 	Keys    []string // remote keys an ExternalSecret reads
 	Cert    *Cert
 	Foreign bool // a store/issuer for another provider (dropped by Fetch)
+
+	// Templates render the target from the fetched keys (ESO
+	// target.template, operator targets[].template).
+	Templates []Template
+	// Parents are graph keys of what this resource reads from: stores,
+	// issuers, the ClusterExternalSecret that owns it, or Secrets written by
+	// other Infisical resources (Secret/ns/name).
+	Parents []string
+	Owners  []string // ownerReferences as Kind/name
+
+	kubeRemoteNS string   // kubernetes-provider SecretStore: the namespace it reads
+	reads        []read   // ESO: (store, remote key) pairs
+	tplSecrets   []string // ESO templateFrom Secrets, ns/name
+}
+
+// read is one ExternalSecret data source: a remote key through a store.
+type read struct {
+	store Ref
+	key   string
+}
+
+// Template is a secret template: per-key templates, or one template whose
+// output is parsed as YAML (operator Raw).
+type Template struct {
+	Target      string // the Secret/ConfigMap it renders (operator, several targets)
+	Engine      string
+	Type        string // Secret type (ESO)
+	MergePolicy string // ESO: Replace or Merge
+	IncludeAll  bool   // operator v1alpha1: also copy every fetched key
+	Data        map[string]string
+	Raw         string
+	From        []string // ESO templateFrom sources
+	Vars        []string // variables the templates use
 }
 
 // Ref points at a store or issuer, by name or label selector.
@@ -425,7 +465,11 @@ func Parse(k Kind, data []byte, now time.Time) ([]Resource, error) {
 
 func parseOne(k Kind, it obj, now time.Time) Resource {
 	md, spec, status := m(it, "metadata"), m(it, "spec"), m(it, "status")
-	r := Resource{Kind: k, Namespace: s(md, "namespace"), Name: s(md, "name"), Created: ts(s(md, "creationTimestamp")),
+	var owners []string
+	for _, o := range arr(md, "ownerReferences") {
+		owners = append(owners, s(o, "kind")+"/"+s(o, "name"))
+	}
+	r := Resource{Owners: owners, Kind: k, Namespace: s(md, "namespace"), Name: s(md, "name"), Created: ts(s(md, "creationTimestamp")),
 		Generation: i64(md, "generation"), Observed: i64(status, "observedGeneration")}
 	for _, c := range arr(status, "conditions") {
 		r.Conds = append(r.Conds, Condition{Type: s(c, "type"), Status: s(c, "status"), Reason: s(c, "reason"), Message: s(c, "message"), LastTransitionTime: ts(s(c, "lastTransitionTime"))})
@@ -467,7 +511,11 @@ func parseOne(k Kind, it obj, now time.Time) Resource {
 			r.Sources = append(r.Sources, Source{ProjectID: s(src, "projectId"), ProjectSlug: s(src, "projectSlug"), Env: s(src, "environmentSlug"), Path: s(src, "secretPath"), Recursive: b(src, "recursive")})
 		}
 		for _, t := range arr(spec, "targets") {
-			r.Targets = append(r.Targets, fmt.Sprintf("%s %s", or(s(t, "kind"), "Secret"), nsName(t, r.Namespace)))
+			target := fmt.Sprintf("%s %s", or(s(t, "kind"), "Secret"), nsName(t, r.Namespace))
+			r.Targets = append(r.Targets, target)
+			if tp := m(t, "template"); len(tp) > 0 {
+				r.Templates = append(r.Templates, operatorTemplate(target, tp, s(t, "secretType")))
+			}
 		}
 		so := m(spec, "syncOptions")
 		r.Refresh, r.Instant = refreshOf(s(so, "refreshInterval")), b(so, "instantUpdates")
@@ -510,7 +558,13 @@ func parseOne(k Kind, it obj, now time.Time) Resource {
 			r.Targets = append(r.Targets, "Secret "+or(s(ref, "secretNamespace"), r.Namespace)+"/"+s(ref, "secretName"))
 		}
 		for _, ref := range arr(spec, "managedKubeSecretReferences") {
-			r.Targets = append(r.Targets, "Secret "+or(s(ref, "secretNamespace"), r.Namespace)+"/"+s(ref, "secretName"))
+			target := "Secret " + or(s(ref, "secretNamespace"), r.Namespace) + "/" + s(ref, "secretName")
+			r.Targets = append(r.Targets, target)
+			if tp := m(ref, "template"); len(tp) > 0 {
+				t := operatorTemplate(target, tp, s(ref, "secretType"))
+				t.IncludeAll = b(tp, "includeAllSecrets")
+				r.Templates = append(r.Templates, t)
+			}
 		}
 		for _, ref := range arr(spec, "managedKubeConfigMapReferences") {
 			r.Targets = append(r.Targets, "ConfigMap "+or(s(ref, "configMapNamespace"), r.Namespace)+"/"+s(ref, "configMapName"))
@@ -715,6 +769,9 @@ func Fetch(ctx context.Context, l Lister, now time.Time) (Result, error) {
 	}
 	wg.Wait()
 	res.Resources = link(res.Resources)
+	for i := range res.Resources {
+		setOperatorParents(&res.Resources[i])
+	}
 	sort.Strings(res.Missing)
 	sort.SliceStable(res.Resources, func(i, j int) bool {
 		a, b := res.Resources[i], res.Resources[j]

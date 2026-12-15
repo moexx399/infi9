@@ -1,0 +1,3 @@
+kind: Added
+body: ':xray NAMESPACE (t in :k8s) draws a namespace''s Infisical flows as a tree down to the pods: connection → auth → InfisicalStaticSecret → Secret → ExternalSecret template → Secret → Deployment, plus External Secrets stores and cert-manager issuers. Workloads come from the namespace''s pods, of which infi9 keeps only Secret/ConfigMap references; without pod access the tree stops at the Secrets.'
+time: 2026-12-15T09:56:37.531058094-06:00

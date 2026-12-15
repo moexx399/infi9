@@ -92,6 +92,32 @@ func (h *harness) text() string {
 	return b.String()
 }
 
+// selectedLine returns the screen line holding the cursor (cells drawn on
+// the cursor background), or "".
+func (h *harness) selectedLine() string {
+	h.sync()
+	cells, w, ht := h.contents()
+	for y := 0; y < ht; y++ {
+		var b strings.Builder
+		hit := false
+		for x := 0; x < w; x++ {
+			c := cells[y*w+x]
+			if _, bg, _ := c.Style.Decompose(); bg == colCursorBg {
+				hit = true
+			}
+			if len(c.Runes) == 0 {
+				b.WriteByte(' ')
+			} else {
+				b.WriteString(string(c.Runes))
+			}
+		}
+		if hit {
+			return b.String()
+		}
+	}
+	return ""
+}
+
 // sync runs a no-op on the UI goroutine and waits for the redraw.
 func (h *harness) sync() {
 	done := make(chan struct{})

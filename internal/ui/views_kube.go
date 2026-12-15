@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -75,169 +76,28 @@ func newKubeView(a *App, flt *kubeFilter) *tableView {
 		if !ok {
 			return
 		}
-		x := byKey[r.key]
-		iv := newInfoView(a, "describe", fmt.Sprintf("%s%s%s(%s)", tag(colTitle), x.Kind.Kind, tag(colTitleScope), tview.Escape(x.Ref())))
-		iv.render = func() string {
-			f := newFields()
-			f.add("Kind", fmt.Sprintf("%s (%s/%s)", x.Kind.Kind, x.Kind.APIGroup(), pick(x.Kind.Version, "preferred version")))
-			f.add("Via", familyLabel(x.Kind.FamilyName()))
-			f.add("Namespace", pick(x.Namespace, "(cluster-scoped)"))
-			f.add("Name", x.Name)
-			f.addColored("Status", x.Status, pickColor(kubeHealthColor(x), colOK))
-			if x.Message != "" {
-				f.addColored("Message", x.Message, pickColor(kubeHealthColor(x), colInfoValue))
-			}
-			if x.Kind.Deprecated != "" {
-				f.addColored("Deprecated", "migrate to "+x.Kind.Deprecated+" (v1beta1); see the operator's migration guide", colWarn)
-			}
-			for i, v := range x.Via {
-				label := "Store"
-				if x.Kind.Role == "cert" {
-					label = "Issuer"
-				}
-				if i > 0 {
-					label = ""
-				}
-				f.add(label, v)
-			}
-			for i, s := range x.Sources {
-				label := "Infisical"
-				if x.Kind.Role == "push" {
-					label = "Pushes to"
-				}
-				if i > 0 {
-					label = ""
-				}
-				f.add(label, s.String())
-			}
-			if x.Detail != "" {
-				f.add(pick(map[bool]string{true: "Infisical"}[len(x.Sources) == 0], "Detail"), x.Detail)
-			}
-			for i, k := range x.Keys {
-				label := "Remote keys"
-				if i > 0 {
-					label = ""
-				}
-				f.add(label, k)
-			}
-			for i, t := range x.Targets {
-				label := "Targets"
-				if i > 0 {
-					label = ""
-				}
-				f.add(label, t)
-			}
-			if x.AuthRef != "" {
-				label := "Auth"
-				if x.Kind.Role == "auth" {
-					label = "Connection"
-				}
-				f.add(label, x.AuthRef)
-			}
-			f.add("Auth method", dash(x.Auth))
-			if x.Address != "" {
-				f.add("Host", x.Address)
-			}
-			if x.Refresh > 0 {
-				f.add("Refresh", x.Refresh.String()+map[bool]string{true: " + instant updates"}[x.Instant])
-			}
-			switch {
-			case x.Kind.Infra() || x.Cert != nil:
-			case x.LastSync.IsZero():
-				f.add("Last sync", "not recorded by this CRD version")
-			default:
-				f.add("Last sync", fmtTime(x.LastSync)+"  ("+age(x.LastSync)+" ago)")
-			}
-			if !x.Since.IsZero() {
-				f.add("In this state", "since "+fmtTime(x.Since))
-			}
-			if x.Affected != "" {
-				f.add("Redeploys", x.Affected)
-			}
-			if x.Managed > 0 {
-				f.add("Managed keys", fmt.Sprint(x.Managed))
-			}
-			if c := x.Cert; c != nil {
-				if c.CommonName != "" {
-					f.add("Common name", c.CommonName)
-				}
-				if len(c.DNSNames) > 0 {
-					f.add("DNS names", strings.Join(c.DNSNames, ", "))
-				}
-				if !c.NotBefore.IsZero() {
-					f.add("Not before", fmtTime(c.NotBefore))
-				}
-				if !c.NotAfter.IsZero() {
-					f.addColored("Not after", fmtTime(c.NotAfter)+"  ("+until(c.NotAfter)+")", pickColor(kubeHealthColor(x), colInfoValue))
-				}
-				if !c.Renewal.IsZero() {
-					f.add("Renewal", fmtTime(c.Renewal)+"  ("+until(c.Renewal)+")")
-				}
-			}
-			if x.Lease != nil {
-				f.add("Lease", x.Lease.ID)
-				f.add("Lease expires", fmtTime(x.Lease.Expires)+"  ("+until(x.Lease.Expires)+")")
-				if !x.Lease.Renewed.IsZero() {
-					f.add("Lease renewed", fmtTime(x.Lease.Renewed))
-				}
-			}
-			if x.Observed > 0 {
-				f.add("Generation", fmt.Sprintf("%d (observed %d)", x.Generation, x.Observed))
-			} else if x.Generation > 0 {
-				f.add("Generation", fmt.Sprint(x.Generation))
-			}
-			f.add("Created", fmtTime(x.Created))
-			f.section("Conditions")
-			for _, c := range x.Conds {
-				col := colOK
-				if kube.ConditionFailed(x.Kind, c) {
-					col = colErr
-				}
-				f.raw(fmt.Sprintf("%s%-5s %s%s %s%s %s", tag(col), c.Status, tag(colInfoLabel), tview.Escape(strings.TrimPrefix(c.Type, kube.Group+"/")),
-					tag(colDim), age(c.LastTransitionTime)+" ago", tag(colInfoValue)+tview.Escape(oneLine(c.Message, 100))))
-			}
-			f.raw("\n" + tag(colDim) + "infi9 only runs `kubectl get` on Infisical operator, External Secrets and cert-manager resources; it never reads Kubernetes Secrets.")
-			return f.String()
-		}
-		a.push(iv)
+		kubeDescribe(a, byKey[r.key])
 	}
 	open := func() {
 		r, ok := v.t.selected()
 		if !ok {
 			return
 		}
-		x := byKey[r.key]
-		if len(x.Sources) == 0 {
-			a.flash(colFlashInfo, "this resource has no Infisical project folder to open")
-			return
-		}
-		src := x.Sources[0]
-		a.load(func(ctx context.Context, api infisical.API) (func(), error) {
-			ps, err := api.ListProjects(a.cacheCtx(ctx, nil))
-			if err != nil {
-				return nil, err
-			}
-			for _, p := range ps {
-				if (src.ProjectID != "" && p.ID == src.ProjectID) || (src.ProjectSlug != "" && p.Slug == src.ProjectSlug) {
-					return func() {
-						pr := p
-						a.project = &pr
-						if src.Name != "" {
-							a.push(newDynamicView(a, p, src.Env, pick(src.Path, "/")))
-							return
-						}
-						a.push(newSecretsView(a, p, src.Env, pick(src.Path, "/")))
-					}, nil
-				}
-			}
-			return nil, fmt.Errorf("project %s is not visible to %s in this Infisical context", pick(src.ProjectSlug, src.ProjectID), a.ctx.Name)
-		}, nil)
+		kubeOpen(a, byKey[r.key])
 	}
 	v.acts = []action{
 		keyAct(tcell.KeyEnter, "enter", "Describe", describe),
 		runeAct('d', "Describe", describe),
 		runeAct('o', "Open in Infisical", open),
 		runeAct('A', "Auth/stores/issuers", func() { showAuth = !showAuth; v.reload() }),
+		runeAct('t', "Namespace tree (xray)", func() {
+			r, ok := v.t.selected()
+			if ns := byKey[r.key].Namespace; ok && ns != "" {
+				a.push(newXrayView(a, ns))
+				return
+			}
+			a.push(newXrayNamespacesView(a))
+		}),
 		runeAct('f', "Filter operator/ESO/cert-manager", func() {
 			next := ""
 			for i, f := range kube.Families {
@@ -314,7 +174,7 @@ func newKubeView(a *App, flt *kubeFilter) *tableView {
 					msg = "deprecated: migrate to " + x.Kind.Deprecated
 				}
 				rows = append(rows, row{key: x.Key(), color: kubeHealthColor(x), cells: []string{
-					x.Status, x.Kind.Short, dash(x.Namespace), x.Name, sourcesCell(x),
+					x.Status, x.Kind.Short, dash(x.Namespace), x.Name, sourcesCell(x) + templateMark(x),
 					last, dash(oneLine(msg, 0)),
 				}})
 			}
@@ -360,6 +220,14 @@ func (a *App) kubeContext() string {
 	return a.opts.Kube.Context()
 }
 
+// templateMark flags resources that render their target from a template.
+func templateMark(x kube.Resource) string {
+	if len(x.Templates) == 0 {
+		return ""
+	}
+	return " → template"
+}
+
 func familyLabel(f string) string {
 	switch f {
 	case kube.FamilyESO:
@@ -368,4 +236,203 @@ func familyLabel(f string) string {
 		return "cert-manager"
 	}
 	return "Infisical operator"
+}
+
+// kubeDescribe shows one Kubernetes resource with its conditions and
+// templates.
+func kubeDescribe(a *App, x kube.Resource) {
+	iv := newInfoView(a, "describe", fmt.Sprintf("%s%s%s(%s)", tag(colTitle), x.Kind.Kind, tag(colTitleScope), tview.Escape(x.Ref())))
+	iv.render = func() string {
+		f := newFields()
+		f.add("Kind", fmt.Sprintf("%s (%s/%s)", x.Kind.Kind, x.Kind.APIGroup(), pick(x.Kind.Version, "preferred version")))
+		f.add("Via", familyLabel(x.Kind.FamilyName()))
+		f.add("Namespace", pick(x.Namespace, "(cluster-scoped)"))
+		f.add("Name", x.Name)
+		f.addColored("Status", x.Status, pickColor(kubeHealthColor(x), colOK))
+		if x.Message != "" {
+			f.addColored("Message", x.Message, pickColor(kubeHealthColor(x), colInfoValue))
+		}
+		if x.Kind.Deprecated != "" {
+			f.addColored("Deprecated", "migrate to "+x.Kind.Deprecated+" (v1beta1); see the operator's migration guide", colWarn)
+		}
+		for i, v := range x.Via {
+			label := "Store"
+			switch {
+			case x.Kind.Role == "cert":
+				label = "Issuer"
+			case strings.HasPrefix(v, "Secret "):
+				label = "Reads"
+			}
+			if i > 0 {
+				label = ""
+			}
+			f.add(label, v)
+		}
+		for i, s := range x.Sources {
+			label := "Infisical"
+			if x.Kind.Role == "push" {
+				label = "Pushes to"
+			}
+			if i > 0 {
+				label = ""
+			}
+			f.add(label, s.String())
+		}
+		if x.Detail != "" {
+			f.add(pick(map[bool]string{true: "Infisical"}[len(x.Sources) == 0], "Detail"), x.Detail)
+		}
+		for i, k := range x.Keys {
+			label := "Remote keys"
+			if i > 0 {
+				label = ""
+			}
+			f.add(label, k)
+		}
+		for i, t := range x.Targets {
+			label := "Targets"
+			if i > 0 {
+				label = ""
+			}
+			f.add(label, t)
+		}
+		if x.AuthRef != "" {
+			label := "Auth"
+			if x.Kind.Role == "auth" {
+				label = "Connection"
+			}
+			f.add(label, x.AuthRef)
+		}
+		f.add("Auth method", dash(x.Auth))
+		if x.Address != "" {
+			f.add("Host", x.Address)
+		}
+		if x.Refresh > 0 {
+			f.add("Refresh", x.Refresh.String()+map[bool]string{true: " + instant updates"}[x.Instant])
+		}
+		switch {
+		case x.Kind.Infra() || x.Cert != nil:
+		case x.LastSync.IsZero():
+			f.add("Last sync", "not recorded by this CRD version")
+		default:
+			f.add("Last sync", fmtTime(x.LastSync)+"  ("+age(x.LastSync)+" ago)")
+		}
+		if !x.Since.IsZero() {
+			f.add("In this state", "since "+fmtTime(x.Since))
+		}
+		if x.Affected != "" {
+			f.add("Redeploys", x.Affected)
+		}
+		if x.Managed > 0 {
+			f.add("Managed keys", fmt.Sprint(x.Managed))
+		}
+		if c := x.Cert; c != nil {
+			if c.CommonName != "" {
+				f.add("Common name", c.CommonName)
+			}
+			if len(c.DNSNames) > 0 {
+				f.add("DNS names", strings.Join(c.DNSNames, ", "))
+			}
+			if !c.NotBefore.IsZero() {
+				f.add("Not before", fmtTime(c.NotBefore))
+			}
+			if !c.NotAfter.IsZero() {
+				f.addColored("Not after", fmtTime(c.NotAfter)+"  ("+until(c.NotAfter)+")", pickColor(kubeHealthColor(x), colInfoValue))
+			}
+			if !c.Renewal.IsZero() {
+				f.add("Renewal", fmtTime(c.Renewal)+"  ("+until(c.Renewal)+")")
+			}
+		}
+		if x.Lease != nil {
+			f.add("Lease", x.Lease.ID)
+			f.add("Lease expires", fmtTime(x.Lease.Expires)+"  ("+until(x.Lease.Expires)+")")
+			if !x.Lease.Renewed.IsZero() {
+				f.add("Lease renewed", fmtTime(x.Lease.Renewed))
+			}
+		}
+		for _, t := range x.Templates {
+			f.section("Template")
+			f.add("Renders", t.Target)
+			eng := "engine " + t.Engine
+			if t.Type != "" {
+				eng += ", type " + t.Type
+			}
+			if t.MergePolicy != "" {
+				eng += ", merge " + t.MergePolicy
+			}
+			if t.IncludeAll {
+				eng += ", plus every fetched key"
+			}
+			f.add("Engine", eng)
+			f.add("Uses", dash(strings.Join(t.Vars, ", ")))
+			for i, src := range t.From {
+				f.add(map[bool]string{true: "From"}[i == 0], src)
+			}
+			keys := make([]string, 0, len(t.Data))
+			for k := range t.Data {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				lines := strings.Split(strings.TrimRight(t.Data[k], "\n"), "\n")
+				f.raw(tag(colInfoLabel) + tview.Escape(k) + ":")
+				for _, l := range lines {
+					f.raw("  " + tag(colInfoValue) + tview.Escape(l))
+				}
+			}
+			if t.Raw != "" {
+				f.raw(tag(colInfoLabel) + "(rendered as YAML):")
+				for _, l := range strings.Split(strings.TrimRight(t.Raw, "\n"), "\n") {
+					f.raw("  " + tag(colInfoValue) + tview.Escape(l))
+				}
+			}
+		}
+		f.section("Object")
+		if x.Observed > 0 {
+			f.add("Generation", fmt.Sprintf("%d (observed %d)", x.Generation, x.Observed))
+		} else if x.Generation > 0 {
+			f.add("Generation", fmt.Sprint(x.Generation))
+		}
+		f.add("Created", fmtTime(x.Created))
+		f.section("Conditions")
+		for _, c := range x.Conds {
+			col := colOK
+			if kube.ConditionFailed(x.Kind, c) {
+				col = colErr
+			}
+			f.raw(fmt.Sprintf("%s%-5s %s%s %s%s %s", tag(col), c.Status, tag(colInfoLabel), tview.Escape(strings.TrimPrefix(c.Type, kube.Group+"/")),
+				tag(colDim), age(c.LastTransitionTime)+" ago", tag(colInfoValue)+tview.Escape(oneLine(c.Message, 100))))
+		}
+		f.raw("\n" + tag(colDim) + "infi9 only runs `kubectl get` on Infisical operator, External Secrets and cert-manager resources; it never reads Kubernetes Secrets.")
+		return f.String()
+	}
+	a.push(iv)
+}
+
+// kubeOpen opens the resource's Infisical folder (or dynamic secret).
+func kubeOpen(a *App, x kube.Resource) {
+	if len(x.Sources) == 0 {
+		a.flash(colFlashInfo, "this resource has no Infisical project folder to open")
+		return
+	}
+	src := x.Sources[0]
+	a.load(func(ctx context.Context, api infisical.API) (func(), error) {
+		ps, err := api.ListProjects(a.cacheCtx(ctx, nil))
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range ps {
+			if (src.ProjectID != "" && p.ID == src.ProjectID) || (src.ProjectSlug != "" && p.Slug == src.ProjectSlug) {
+				return func() {
+					pr := p
+					a.project = &pr
+					if src.Name != "" {
+						a.push(newDynamicView(a, p, src.Env, pick(src.Path, "/")))
+						return
+					}
+					a.push(newSecretsView(a, p, src.Env, pick(src.Path, "/")))
+				}, nil
+			}
+		}
+		return nil, fmt.Errorf("project %s is not visible to %s in this Infisical context", pick(src.ProjectSlug, src.ProjectID), a.ctx.Name)
+	}, nil)
 }

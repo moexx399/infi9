@@ -569,7 +569,8 @@ var commands = []struct {
 	{[]string{"connections", "conns", "conn"}, "App connections and what depends on them"},
 	{[]string{"history", "hist"}, "Recently visited places and commands"},
 	{[]string{"cr", "changes", "changerequests"}, "Secret change requests (approval workflows)"},
-	{[]string{"k8s", "kube", "operator"}, "Infisical operator resources in Kubernetes (InfisicalStaticSecret, …)"},
+	{[]string{"k8s", "kube", "operator"}, "Kubernetes resources using Infisical (operator, External Secrets, cert-manager)"},
+	{[]string{"xray", "tree"}, "A namespace's Infisical flows as a tree, down to the pods (:xray NAMESPACE)"},
 	{[]string{"help", "h"}, "Key bindings"},
 	{[]string{"q", "quit", "q!", "exit"}, "Quit"},
 }
@@ -627,6 +628,15 @@ func (a *App) runCommand(line string) {
 			return
 		}
 		a.push(newKubeView(a, nil))
+	case is("xray", "tree"):
+		switch {
+		case a.opts.Kube == nil:
+			a.flash(colWarn, "kubernetes is not configured")
+		case arg != "":
+			a.push(newXrayView(a, arg))
+		default:
+			a.push(newXrayNamespacesView(a))
+		}
 	case is("gateways", "gw", "relays"):
 		a.push(newGatewaysView(a))
 	case is("connections", "conns", "conn"):

@@ -43,7 +43,7 @@ func TestESOOnlyInfisical(t *testing.T) {
 	if len(es.Sources) != 1 || es.Sources[0].ProjectSlug != "api-gateway" || !es.Sources[0].Matches("", "api-gateway", "prod", "/backend") {
 		t.Fatalf("es inherits the store scope: %+v", es.Sources)
 	}
-	if strings.Join(es.Keys, ",") != "JWT_SIGNING_KEY,backend/REDIS_URL" {
+	if strings.Join(es.Keys, ",") != "jwt ← JWT_SIGNING_KEY,redis ← backend/REDIS_URL" {
 		t.Fatalf("keys = %v", es.Keys)
 	}
 	failing := get(t, r, "ExternalSecret.external-secrets.io/data/airflow-connections")
@@ -52,7 +52,7 @@ func TestESOOnlyInfisical(t *testing.T) {
 	}
 
 	ces := get(t, r, "ClusterExternalSecret.external-secrets.io//registry-pull-secret")
-	if ces.Health != Healthy || !strings.Contains(ces.Targets[0], "registry-credentials in 3 namespace(s)") || ces.Keys[0] != "extract REGISTRY_DOCKERCONFIG" {
+	if ces.Health != Healthy || !strings.Contains(ces.Targets[0], "registry-credentials in 3 namespace(s)") || ces.Keys[0] != "all keys of REGISTRY_DOCKERCONFIG" {
 		t.Fatalf("ces = %+v", ces)
 	}
 	ps := get(t, r, "PushSecret.external-secrets.io/api/push-generated-jwt")

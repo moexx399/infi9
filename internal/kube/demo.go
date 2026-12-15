@@ -11,6 +11,8 @@ import (
 // Fake serves fixed lists per kind (tests and --demo).
 type Fake struct {
 	Ctx     string
+	Pods    []map[string]any // pod objects, filtered by namespace in ListPods
+	PodsErr error
 	Lists   map[string][]map[string]any // by Kind.ID()
 	Missing map[string]bool             // by Kind.ID()
 	Err     error
@@ -35,6 +37,21 @@ func (f *Fake) List(_ context.Context, k Kind) ([]byte, error) {
 	items := f.Lists[k.ID()]
 	if items == nil {
 		items = []map[string]any{}
+	}
+	return json.Marshal(map[string]any{"items": items})
+}
+
+// ListPods implements PodLister.
+func (f *Fake) ListPods(_ context.Context, namespace string) ([]byte, error) {
+	f.calls.Add(1)
+	if f.PodsErr != nil {
+		return nil, f.PodsErr
+	}
+	items := []map[string]any{}
+	for _, p := range f.Pods {
+		if md, _ := p["metadata"].(map[string]any); namespace == "" || md["namespace"] == namespace {
+			items = append(items, p)
+		}
 	}
 	return json.Marshal(map[string]any{"items": items})
 }
@@ -66,6 +83,7 @@ func NewDemo(now time.Time) *Fake {
 	authRef := func(ns string) map[string]any { return map[string]any{"name": "infisical-auth", "namespace": ns} }
 	return &Fake{
 		Ctx:     "prod-eks",
+		Pods:    demoPods(),
 		Missing: map[string]bool{"InfisicalDynamicSecret": true},
 		Lists: map[string][]map[string]any{
 			"InfisicalStaticSecret": {
@@ -77,7 +95,8 @@ func NewDemo(now time.Time) *Fake {
 				{"metadata": meta("api", "api-gateway-backend", 30*day), "spec": map[string]any{
 					"infisicalAuthRef": authRef("api"), "syncOptions": map[string]any{"refreshInterval": "5m", "instantUpdates": true},
 					"sources": []any{map[string]any{"projectId": "p-api", "environmentSlug": "prod", "secretPath": "/backend", "recursive": true}},
-					"targets": []any{map[string]any{"name": "backend-config", "namespace": "api", "kind": "ConfigMap", "creationPolicy": "Owner"}}},
+					"targets": []any{map[string]any{"name": "backend-config", "namespace": "api", "kind": "ConfigMap", "creationPolicy": "Owner",
+						"template": map[string]any{"engineVersion": "v1", "data": map[string]any{"app.properties": "redis.url={{ .REDIS_URL.Value }}\nqueue.name={{ .QUEUE_NAME.Value }}"}}}}},
 					"status": status(ok(-3*time.Minute, "universal-auth", ""), nil)},
 				{"metadata": meta("billing", "billing-env", 90*day), "spec": map[string]any{
 					"infisicalAuthRef": authRef("billing"), "syncOptions": map[string]any{"refreshInterval": "1m"},
@@ -151,16 +170,35 @@ func NewDemo(now time.Time) *Fake {
 					"status": map[string]any{"conditions": []any{esoCond("Ready", "True", "Valid", "store validated", t(-2*day))}}},
 			},
 			"SecretStore." + GroupESO: {
+				// Reads Secrets in its own namespace: here the one the operator writes.
+				{"metadata": meta("api", "cluster-secrets", 50*day), "spec": map[string]any{"provider": map[string]any{"kubernetes": map[string]any{
+					"remoteNamespace": "api", "server": map[string]any{"caProvider": map[string]any{"type": "ConfigMap", "name": "kube-root-ca.crt", "key": "ca.crt"}},
+					"auth": map[string]any{"serviceAccount": map[string]any{"name": "eso-reader"}}}}},
+					"status": map[string]any{"conditions": []any{esoCond("Ready", "True", "Valid", "store validated", t(-2*day))}}},
 				{"metadata": meta("data", "infisical-data", 100*day), "spec": map[string]any{"provider": map[string]any{"infisical": map[string]any{
 					"auth":         map[string]any{"kubernetesAuthCredentials": map[string]any{"identityId": map[string]any{"name": "infisical-k8s", "key": "identityId"}}},
 					"secretsScope": map[string]any{"projectSlug": "data-pipeline", "environmentSlug": "prod", "secretsPath": "/airflow"}}}},
 					"status": map[string]any{"conditions": []any{esoCond("Ready", "False", "ValidationFailed", "unable to validate store: kubernetes auth login: 401 Unauthorized: identity not configured for Kubernetes Auth", t(-30*time.Minute))}}},
 			},
 			"ExternalSecret." + GroupESO: {
+				{"metadata": meta("api", "gateway-config", 50*day), "spec": map[string]any{
+					"secretStoreRef": map[string]any{"name": "cluster-secrets"}, "refreshInterval": "5m",
+					"dataFrom": []any{map[string]any{"extract": map[string]any{"key": "api-gateway-env"}}},
+					"target": map[string]any{"name": "gateway-config", "template": map[string]any{"engineVersion": "v2", "mergePolicy": "Replace", "data": map[string]any{
+						"config.yaml": "database:\n  url: {{ .DATABASE_URL }}\nredis:\n  url: {{ .REDIS_URL }}\n",
+						"DSN":         "{{ .DATABASE_URL | replace \"postgres://\" \"postgresql://\" }}"},
+						"templateFrom": []any{map[string]any{"configMap": map[string]any{"name": "gateway-config-tpl", "items": []any{map[string]any{"key": "nginx.conf", "templateAs": "Values"}}}}}}}},
+					"status": map[string]any{"refreshTime": t(-2 * time.Minute), "conditions": []any{esoCond("Ready", "True", "SecretSynced", "secret synced", t(-50*day))}}},
+				{"metadata": withOwner(meta("api", "registry-credentials", 150*day), "ClusterExternalSecret", "registry-pull-secret"), "spec": map[string]any{
+					"secretStoreRef": map[string]any{"kind": "ClusterSecretStore", "name": "infisical"}, "refreshInterval": "1h",
+					"target":   map[string]any{"name": "registry-credentials", "template": map[string]any{"type": "kubernetes.io/dockerconfigjson", "data": map[string]any{".dockerconfigjson": "{{ .REGISTRY_DOCKERCONFIG }}"}}},
+					"dataFrom": []any{map[string]any{"extract": map[string]any{"key": "REGISTRY_DOCKERCONFIG"}}}},
+					"status": map[string]any{"refreshTime": t(-30 * time.Minute), "conditions": []any{esoCond("Ready", "True", "SecretSynced", "secret synced", t(-20*day))}}},
 				{"metadata": meta("api", "gateway-tls-keys", 45*day), "spec": map[string]any{
 					"secretStoreRef": map[string]any{"kind": "ClusterSecretStore", "name": "infisical"}, "refreshInterval": "15m",
-					"target": map[string]any{"name": "gateway-keys"},
-					"data":   []any{map[string]any{"secretKey": "jwt", "remoteRef": map[string]any{"key": "JWT_SIGNING_KEY"}}, map[string]any{"secretKey": "redis", "remoteRef": map[string]any{"key": "backend/REDIS_URL"}}}},
+					"target": map[string]any{"name": "gateway-keys", "template": map[string]any{"engineVersion": "v2", "data": map[string]any{
+						"keys.json": `{"jwt": "{{ .jwt }}", "redis": "{{ .redis | b64enc }}"}`}}},
+					"data": []any{map[string]any{"secretKey": "jwt", "remoteRef": map[string]any{"key": "JWT_SIGNING_KEY"}}, map[string]any{"secretKey": "redis", "remoteRef": map[string]any{"key": "backend/REDIS_URL"}}}},
 					"status": map[string]any{"refreshTime": t(-6 * time.Minute), "syncedResourceVersion": "1-abc", "conditions": []any{esoCond("Ready", "True", "SecretSynced", "secret synced", t(-40*day))}}},
 				{"metadata": meta("data", "airflow-connections", 30*day), "spec": map[string]any{
 					"secretStoreRef": map[string]any{"name": "infisical-data"}, "refreshInterval": "1h",
@@ -174,6 +212,7 @@ func NewDemo(now time.Time) *Fake {
 				{"metadata": meta("", "registry-pull-secret", 150*day), "spec": map[string]any{
 					"externalSecretName": "registry-credentials", "namespaceSelectors": []any{map[string]any{"matchLabels": map[string]any{"pull-secret": "true"}}},
 					"externalSecretSpec": map[string]any{"secretStoreRef": map[string]any{"kind": "ClusterSecretStore", "name": "infisical"}, "refreshInterval": "1h",
+						"target":   map[string]any{"name": "registry-credentials", "template": map[string]any{"type": "kubernetes.io/dockerconfigjson", "data": map[string]any{".dockerconfigjson": "{{ .REGISTRY_DOCKERCONFIG }}"}}},
 						"dataFrom": []any{map[string]any{"extract": map[string]any{"key": "REGISTRY_DOCKERCONFIG"}}}}},
 					"status": map[string]any{"externalSecretName": "registry-credentials", "provisionedNamespaces": []any{"api", "billing", "web"},
 						"conditions": []any{esoCond("Ready", "True", "", "", t(-20*day))}}},
@@ -235,4 +274,53 @@ func withLabels(meta map[string]any, labels map[string]any) map[string]any {
 // esoCond is an unprefixed (ESO / cert-manager style) condition.
 func esoCond(typ, status, reason, msg, at string) map[string]any {
 	return map[string]any{"type": typ, "status": status, "reason": reason, "message": msg, "lastTransitionTime": at}
+}
+
+func withOwner(meta map[string]any, kind, name string) map[string]any {
+	meta["ownerReferences"] = []any{map[string]any{"kind": kind, "name": name, "apiVersion": GroupESO + "/v1", "controller": true}}
+	return meta
+}
+
+// demoPods: workloads using the demo's Secrets. The literal env value
+// (hunter2) must never surface: infi9 keeps only references.
+func demoPods() []map[string]any {
+	pod := func(ns, name, rsOrKind, owner, hash string, ready bool, waiting string, spec map[string]any) map[string]any {
+		labels := map[string]any{"app": name}
+		if hash != "" {
+			labels["pod-template-hash"] = hash
+		}
+		cs := map[string]any{"ready": ready, "state": map[string]any{"running": map[string]any{}}}
+		if waiting != "" {
+			cs["state"] = map[string]any{"waiting": map[string]any{"reason": waiting}}
+		}
+		return map[string]any{
+			"metadata": map[string]any{"namespace": ns, "name": name, "labels": labels, "ownerReferences": []any{map[string]any{"kind": rsOrKind, "name": owner}}},
+			"spec":     spec,
+			"status":   map[string]any{"phase": "Running", "conditions": []any{map[string]any{"type": "Ready", "status": map[bool]string{true: "True", false: "False"}[ready]}}, "containerStatuses": []any{cs}},
+		}
+	}
+	gateway := map[string]any{
+		"imagePullSecrets": []any{map[string]any{"name": "registry-credentials"}},
+		"containers": []any{map[string]any{"name": "gateway",
+			"env":     []any{map[string]any{"name": "ADMIN_PASSWORD", "value": "hunter2"}, map[string]any{"name": "JWT", "valueFrom": map[string]any{"secretKeyRef": map[string]any{"name": "gateway-keys", "key": "keys.json"}}}},
+			"envFrom": []any{map[string]any{"secretRef": map[string]any{"name": "gateway-config"}}}}},
+		"volumes": []any{map[string]any{"name": "tls", "secret": map[string]any{"secretName": "gateway-internal-tls"}}, map[string]any{"name": "unrelated", "secret": map[string]any{"secretName": "some-other-secret"}}},
+	}
+	worker := map[string]any{"containers": []any{map[string]any{"name": "worker", "envFrom": []any{map[string]any{"secretRef": map[string]any{"name": "api-gateway-env"}}}}},
+		"volumes": []any{map[string]any{"name": "props", "configMap": map[string]any{"name": "backend-config"}}}}
+	orders := map[string]any{"containers": []any{map[string]any{"name": "orders", "envFrom": []any{map[string]any{"secretRef": map[string]any{"name": "orders-db-creds"}}}}}}
+	billing := map[string]any{"containers": []any{map[string]any{"name": "api", "envFrom": []any{map[string]any{"secretRef": map[string]any{"name": "billing-env"}}}}},
+		"volumes": []any{map[string]any{"name": "mtls", "projected": map[string]any{"sources": []any{map[string]any{"secret": map[string]any{"name": "billing-mtls"}}}}}}}
+	shop := map[string]any{"containers": []any{map[string]any{"name": "web", "envFrom": []any{map[string]any{"secretRef": map[string]any{"name": "storefront-env"}}}}},
+		"volumes": []any{map[string]any{"name": "tls", "secret": map[string]any{"secretName": "storefront-tls"}}}}
+	airflow := map[string]any{"containers": []any{map[string]any{"name": "scheduler", "envFrom": []any{map[string]any{"secretRef": map[string]any{"name": "airflow-connections"}}}}}}
+	return []map[string]any{
+		pod("api", "gateway-7c9f8d6b5-x2k4p", "ReplicaSet", "gateway-7c9f8d6b5", "7c9f8d6b5", true, "", gateway),
+		pod("api", "gateway-7c9f8d6b5-q8m1z", "ReplicaSet", "gateway-7c9f8d6b5", "7c9f8d6b5", true, "", gateway),
+		pod("api", "worker-5d4c7b9f8-hh2lt", "ReplicaSet", "worker-5d4c7b9f8", "5d4c7b9f8", false, "CrashLoopBackOff", worker),
+		pod("api", "orders-0", "StatefulSet", "orders", "", true, "", orders),
+		pod("billing", "billing-api-6b8d9c7f5-m4n2b", "ReplicaSet", "billing-api-6b8d9c7f5", "6b8d9c7f5", false, "CreateContainerConfigError", billing),
+		pod("web", "storefront-58f7c6d9b-p9z7w", "ReplicaSet", "storefront-58f7c6d9b", "58f7c6d9b", true, "", shop),
+		pod("data", "airflow-scheduler-0", "StatefulSet", "airflow-scheduler", "", false, "CreateContainerConfigError", airflow),
+	}
 }
