@@ -1,6 +1,6 @@
 module github.com/moexx399/infi9
 
-go 1.26.0
+go 1.26.12
 
 require (
 	github.com/atotto/clipboard v0.1.4
