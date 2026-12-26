@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/moexx399/infi9/internal/config"
 	"github.com/moexx399/infi9/internal/kube"
+	"github.com/moexx399/infi9/internal/termtext"
 	"golang.org/x/term"
 )
 
@@ -154,20 +154,21 @@ func useColor(when string, w io.Writer) (bool, error) {
 func writeNamespaces(w io.Writer, res kube.Result, format string) error {
 	ns := kube.Namespaces(res.Resources)
 	if format == "json" {
-		return json.NewEncoder(w).Encode(map[string]any{"context": res.Context, "namespaces": ns})
+		return termtext.WriteJSON(w, map[string]any{"context": res.Context, "namespaces": ns}, "")
 	}
+	cluster := termtext.Clean(pick(res.Context, "the current context"))
 	if len(ns) == 0 {
-		_, err := fmt.Fprintf(w, "No Infisical resources in %s.\n", pick(res.Context, "the current context"))
+		_, err := fmt.Fprintf(w, "No Infisical resources in %s.\n", cluster)
 		return err
 	}
-	fmt.Fprintf(w, "Namespaces using Infisical in %s (infi9 xray NAMESPACE draws one):\n\n", pick(res.Context, "the current context"))
+	fmt.Fprintf(w, "Namespaces using Infisical in %s (infi9 xray NAMESPACE draws one):\n\n", cluster)
 	width := len("NAMESPACE")
 	for _, n := range ns {
 		width = max(width, len(n.Name))
 	}
 	fmt.Fprintf(w, "%-*s  %9s  %7s  %7s  %s\n", width, "NAMESPACE", "RESOURCES", "FAILING", "PENDING", "USES")
 	for _, n := range ns {
-		fmt.Fprintf(w, "%-*s  %9d  %7d  %7d  %s\n", width, n.Name, n.Resources, n.Failing, n.Pending, strings.Join(n.Kinds, ", "))
+		fmt.Fprintf(w, "%-*s  %9d  %7d  %7d  %s\n", width, termtext.Clean(n.Name), n.Resources, n.Failing, n.Pending, termtext.Clean(strings.Join(n.Kinds, ", ")))
 	}
 	return nil
 }
@@ -191,7 +192,9 @@ const (
 	ansiCyan   = "\x1b[36m"
 )
 
+// paint cleans s, which may come from the cluster, and colors it.
 func (x *xrayOut) paint(code, s string) string {
+	s = termtext.Clean(s)
 	if !x.color || code == "" {
 		return s
 	}
@@ -220,10 +223,10 @@ func (x *xrayOut) write(w io.Writer, format string) error {
 	L := x.g.Flow(x.ns)
 	switch format {
 	case "mermaid":
-		_, err := io.WriteString(w, x.g.Mermaid(x.ns))
+		_, err := io.WriteString(w, termtext.CleanLines(x.g.Mermaid(x.ns)))
 		return err
 	case "svg":
-		_, err := io.WriteString(w, L.SVG(x.ctx+" / "+x.ns))
+		_, err := io.WriteString(w, termtext.CleanLines(L.SVG(x.ctx+" / "+x.ns)))
 		return err
 	case "json":
 		return x.writeJSON(w, L)
@@ -232,7 +235,7 @@ func (x *xrayOut) write(w io.Writer, format string) error {
 	b.WriteString(x.paint(ansiBold, fmt.Sprintf("xray %s / %s", x.ctx, x.ns)))
 	b.WriteString(x.paint(ansiDim, fmt.Sprintf("  %d node(s)", len(L.Real))) + "\n\n")
 	if len(L.Real) == 0 {
-		b.WriteString("Nothing in namespace " + x.ns + " uses Infisical.\n")
+		b.WriteString("Nothing in namespace " + termtext.Clean(x.ns) + " uses Infisical.\n")
 		_, err := io.WriteString(w, b.String())
 		return err
 	}
@@ -285,7 +288,7 @@ func (x *xrayOut) flow(b *strings.Builder, L *kube.Layout) {
 				code = ansiDim
 			}
 			set(code)
-			line.WriteRune(c.R)
+			line.WriteRune(termtext.Rune(c.R))
 		}
 		set("")
 		b.WriteString(line.String() + "\n")
@@ -304,7 +307,7 @@ func (x *xrayOut) tree(b *strings.Builder) {
 				branch, next = "└── ", "    "
 			}
 		}
-		line := x.paint(ansiDim, prefix+branch) + x.paint(ansiBold, n.Kind) + " " + n.Ref()
+		line := x.paint(ansiDim, prefix+branch) + x.paint(ansiBold, n.Kind) + " " + termtext.Clean(n.Ref())
 		switch {
 		case t.Repeat:
 			line += x.paint(ansiDim, "  ↑ shown above")
@@ -344,7 +347,7 @@ func (x *xrayOut) problems(b *strings.Builder) {
 	} else {
 		b.WriteString(x.paint(ansiBold, fmt.Sprintf("Problems (%d)", len(ps))) + "\n")
 		for _, p := range ps {
-			fmt.Fprintf(b, "  %s %s %s: %s\n", x.paint(sevANSI(p.Problem.Sev), fmt.Sprintf("%-8s", sevName(p.Problem.Sev))), p.Node.Kind, p.Node.Ref(), p.Problem.Text)
+			fmt.Fprintf(b, "  %s %s %s: %s\n", x.paint(sevANSI(p.Problem.Sev), fmt.Sprintf("%-8s", sevName(p.Problem.Sev))), termtext.Clean(p.Node.Kind), termtext.Clean(p.Node.Ref()), termtext.Clean(p.Problem.Text))
 		}
 	}
 	for _, n := range x.noteLines() {
@@ -425,7 +428,5 @@ func (x *xrayOut) writeJSON(w io.Writer, L *kube.Layout) error {
 	for _, p := range x.g.Problems(x.ns) {
 		out.Problems = append(out.Problems, problem{Severity: sevName(p.Problem.Sev), Node: p.Node.Key, Text: p.Problem.Text})
 	}
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	return enc.Encode(out)
+	return termtext.WriteJSON(w, out, "  ")
 }
