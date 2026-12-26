@@ -32,11 +32,7 @@ label.
 
 ## Releasing
 
-Pushing a `v*` tag runs `release.yml`: GoReleaser publishes the GitHub
-release, the Homebrew cask (`moexx399/homebrew-tap`) and the Scoop manifest
-(`moexx399/scoop-bucket`), using the `HOMEBREW_TAP_GITHUB_TOKEN` secret
-(contents:write on both repos). Running the workflow by hand builds a
-snapshot instead. Each release is:
+Each release is:
 
 ```bash
 go run github.com/miniscruff/changie@v1.26.0 batch auto
@@ -45,3 +41,24 @@ git commit -am "Release $(go run github.com/miniscruff/changie@v1.26.0 latest)"
 git tag "$(go run github.com/miniscruff/changie@v1.26.0 latest)"
 git push --follow-tags
 ```
+
+The tag triggers `.github/workflows/release.yml`. It builds the binaries with
+GoReleaser, then waits for approval of the `release` environment (open the run
+in the Actions tab and choose **Review deployments**). Once approved, it attests
+the files and publishes the GitHub release, with `.changes/<version>.md` as the
+release notes.
+
+If a job fails, re-run the failed jobs. That is safe at any point: nothing is
+public until the last step, and a published release is left alone. GitHub allows
+approvals and re-runs for 30 days; after that, release a new version. Published
+releases can't be changed, so fix a bad one with a new version too.
+
+[homebrew-tap](https://github.com/moexx399/homebrew-tap) and
+[scoop-bucket](https://github.com/moexx399/scoop-bucket) check for new releases
+every few hours and update themselves, so this repository needs no token for
+them. To update them right away, run their **update packages** workflow. They
+expect the current archive names, `checksums.txt` and attestations. Change the
+description, homepage or dependencies of the packages in those repositories.
+
+Running the workflow by hand on a branch builds a snapshot and attaches it to
+the run.
