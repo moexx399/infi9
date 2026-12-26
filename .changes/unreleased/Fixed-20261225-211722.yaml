@@ -1,0 +1,3 @@
+kind: Fixed
+body: Clean control characters from displayed text in `infi9 report`, `infi9 xray` and error messages
+time: 2026-12-25T21:17:22.152123601-06:00

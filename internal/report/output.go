@@ -14,14 +14,17 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+
+	"github.com/moexx399/infi9/internal/termtext"
 )
 
 // WriteText prints a human-readable report: a summary per check, then the
-// problems. Healthy items are omitted unless verbose.
+// problems. Healthy items are omitted unless verbose. Text from the servers is
+// cleaned here, not in the Report, so JSON keeps the original values.
 func WriteText(w io.Writer, r Report, verbose bool) error {
 	crit, warn := r.Counts()
 	fmt.Fprintf(w, "infi9 report for %s (%s) at %s: %s, %d critical, %d warning\n\n",
-		r.Context, r.Host, r.Generated.Local().Format("2006-01-02 15:04"), strings.ToUpper(r.Severity.String()), crit, warn)
+		termtext.Clean(r.Context), termtext.Clean(r.Host), r.Generated.Local().Format("2006-01-02 15:04"), strings.ToUpper(r.Severity.String()), crit, warn)
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "CHECK\tSTATUS\tPROBLEMS\tCHECKED\tNOTES")
 	for _, c := range r.Checks {
@@ -32,7 +35,7 @@ func WriteText(w io.Writer, r Report, verbose bool) error {
 		if len(c.Skipped) > 0 {
 			notes = append(notes, "not readable: "+strings.Join(c.Skipped, ", "))
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\n", c.Name, c.Severity, c.Problems, c.Checked, strings.Join(notes, "; "))
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\n", c.Name, c.Severity, c.Problems, c.Checked, termtext.Clean(strings.Join(notes, "; ")))
 	}
 	if err := tw.Flush(); err != nil {
 		return err
@@ -58,16 +61,14 @@ func WriteText(w io.Writer, r Report, verbose bool) error {
 		if !it.At.IsZero() {
 			when = relTime(it.At, r.Generated)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", it.Severity, it.Check, it.Kind, it.Name, it.Where, when, oneLine(it.Detail, 90))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", it.Severity, it.Check, termtext.Clean(it.Kind), termtext.Clean(it.Name), termtext.Clean(it.Where), when, oneLine(termtext.Clean(it.Detail), 90))
 	}
 	return tw.Flush()
 }
 
 // WriteJSON prints the report as indented JSON.
 func WriteJSON(w io.Writer, r Report) error {
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	return enc.Encode(r)
+	return termtext.WriteJSON(w, r, "  ")
 }
 
 // StatusOptions shapes the one-line status.

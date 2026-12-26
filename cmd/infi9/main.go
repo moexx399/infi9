@@ -19,6 +19,7 @@ import (
 	"github.com/moexx399/infi9/internal/infisical"
 	"github.com/moexx399/infi9/internal/kube"
 	"github.com/moexx399/infi9/internal/report"
+	"github.com/moexx399/infi9/internal/termtext"
 	"github.com/moexx399/infi9/internal/ui"
 	"golang.org/x/term"
 )
@@ -66,9 +67,20 @@ Config: %s
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "infi9:", err)
+		printErr(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// printErr prints err, which may quote a server or another program. An API
+// error stays on one line; others, such as kubectl's, may have several.
+func printErr(w io.Writer, err error) {
+	clean := termtext.CleanLines
+	var apiErr *infisical.APIError
+	if errors.As(err, &apiErr) {
+		clean = termtext.Clean
+	}
+	fmt.Fprintln(w, "infi9:", clean(err.Error()))
 }
 
 func run(args []string) error {
@@ -81,7 +93,7 @@ func run(args []string) error {
 		case "report":
 			code, err := runReport(args[1:], os.Stdout)
 			if err != nil {
-				fmt.Fprintln(os.Stderr, "infi9:", err)
+				printErr(os.Stderr, err)
 			}
 			os.Exit(code)
 		case "status":
@@ -89,7 +101,7 @@ func run(args []string) error {
 		case "xray":
 			code, err := runXray(args[1:], os.Stdout)
 			if err != nil {
-				fmt.Fprintln(os.Stderr, "infi9:", err)
+				printErr(os.Stderr, err)
 			}
 			os.Exit(code)
 		case "logout":

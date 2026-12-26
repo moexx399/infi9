@@ -209,7 +209,7 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 	}
 	o, err := f.options(checks)
 	if err != nil {
-		fmt.Fprintln(stderr, "infi9:", err)
+		printErr(stderr, err)
 		return 2
 	}
 	tmux := f.format == "tmux"
@@ -256,7 +256,7 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if err != nil && !errors.Is(err, report.ErrBusy) {
-		fmt.Fprintln(stderr, "infi9:", err)
+		printErr(stderr, err)
 	}
 	fmt.Fprintln(stdout, report.StatusLine(r, report.StatusOptions{Label: f.label, Tmux: tmux, Stale: stale}))
 	return 0
