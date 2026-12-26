@@ -14,6 +14,7 @@ import (
 	"github.com/gdamore/tcell/v2"
 	"github.com/moexx399/infi9/internal/config"
 	"github.com/moexx399/infi9/internal/infisical"
+	"github.com/moexx399/infi9/internal/termtext"
 	"github.com/rivo/tview"
 )
 
@@ -117,9 +118,15 @@ func (a *App) runInTerminal(name string, args []string) error {
 // runInTerminalEnv is runInTerminal with an explicit environment (nil
 // inherits infi9's).
 func (a *App) runInTerminalEnv(name string, args []string, env []string) error {
+	// Names from the server can be in the command. Clean a copy for the message;
+	// the command itself runs with the original arguments.
+	shown := make([]string, len(args))
+	for i, s := range args {
+		shown[i] = termtext.Clean(s)
+	}
 	var runErr error
 	a.tv.Suspend(func() {
-		fmt.Printf("\n[infi9] running: %s %s\n[infi9] Ctrl-C ends the session; infi9 resumes afterwards.\n\n", name, shellJoin(args))
+		fmt.Printf("\n[infi9] running: %s %s\n[infi9] Ctrl-C ends the session; infi9 resumes afterwards.\n\n", termtext.Clean(name), shellJoin(shown))
 		// Ctrl-C must reach the CLI, not end infi9. Catching (rather than
 		// ignoring) SIGINT keeps the child's default handling intact.
 		sig := make(chan os.Signal, 1)
