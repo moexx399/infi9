@@ -84,6 +84,14 @@ source (Go 1.26+):
 go install github.com/moexx399/infi9/cmd/infi9@latest
 ```
 
+Releases after v0.6.2 carry GitHub build provenance attestations for the
+archives and `checksums.txt`. To check that a download was built by this
+repository's release workflow:
+
+```bash
+gh attestation verify infi9_<version>_<os>_<arch>.tar.gz -R moexx399/infi9
+```
+
 ## Quick start
 
 Try it without a server:
