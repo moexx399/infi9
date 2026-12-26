@@ -91,7 +91,9 @@ func TestReportCleansServerText(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkPlain(t, "json", out.String())
-	var r struct{ Items []struct{ Name, Where, Detail string } }
+	var r struct {
+		Items []struct{ Name, Where, Detail string }
+	}
 	if err := json.Unmarshal(out.Bytes(), &r); err != nil || len(r.Items) != 1 {
 		t.Fatalf("json: %v\n%s", err, out.String())
 	}
